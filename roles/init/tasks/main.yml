@@ -1,0 +1,16 @@
+- name: Uninstall pip
+  ansible.builtin.dnf:
+    name: pip
+    state: absent
+
+- name: Uninstall Ansible Core
+  ansible.builtin.dnf:
+    name: ansible-core
+    state: absent
+
+- name: Uninstall Kubernetes Python packages
+  ansible.builtin.pip:
+    name:
+      - kubernetes
+      - pyyaml
+    state: absent

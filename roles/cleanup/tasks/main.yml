@@ -1,0 +1,27 @@
+- name: Update OS
+  ansible.builtin.dnf:
+    name: "*"
+    state: latest
+    update_cache: true
+
+- name: Install RKE2 Requirements
+  ansible.builtin.dnf:
+    name: "kernel-modules-extra"
+    state: present
+
+- name: Install Pip
+  ansible.builtin.dnf:
+    name: "pip"
+    state: present    
+
+- name: Install Ansible Core
+  ansible.builtin.dnf:
+    name: "ansible-core"
+    state: present
+
+- name: Install kubernetes Python package
+  ansible.builtin.pip:
+    name: 
+      - kubernetes
+      - pyyaml
+    state: present

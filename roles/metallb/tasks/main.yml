@@ -1,0 +1,52 @@
+- name: Apply MetalLB Manifest
+  kubernetes.core.k8s:
+    state: present
+    src: https://raw.githubusercontent.com/metallb/metallb/v0.16.1/config/manifests/metallb-native.yaml
+    wait: false 
+
+- name: Wait for MetalLB Controller to be Available
+  kubernetes.core.k8s_info:
+    kind: Deployment
+    name: controller
+    namespace: metallb-system
+    wait: true
+    wait_condition:
+      type: Available
+      status: "True"
+    wait_timeout: 300
+
+- name: Create IP address pool
+  ansible.builtin.template:
+    src: ip-address-pool.yml.j2
+    dest: /tmp/ip-address-pool.yml
+    owner: root
+    group: root
+    mode: "0600"
+  notify: Apply ip-address-pool
+
+- name: Run apply ip-address-pool
+  ansible.builtin.meta: flush_handlers
+
+- name: Create BGP advertisement
+  ansible.builtin.template:
+    src: bgp-advertisement.yml.j2
+    dest: /tmp/bgp-advertisement.yml
+    owner: root
+    group: root
+    mode: "0600"
+  notify: Apply bgp-advertisement
+
+- name: Run apply bgp-advertisement
+  ansible.builtin.meta: flush_handlers 
+
+- name: Create L2 advertisement
+  ansible.builtin.template:
+    src: l2-advertisement.yml.j2
+    dest: /tmp/l2-advertisement.yml
+    owner: root
+    group: root
+    mode: "0600"
+  notify: Apply l2-advertisement
+
+- name: Run apply l2-advertisement
+  ansible.builtin.meta: flush_handlers   

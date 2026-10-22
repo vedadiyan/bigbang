@@ -1,0 +1,13 @@
+- name: Enable rke2-service
+  ansible.builtin.systemd:
+    name: rke2-server.service
+    enabled: true
+  become: true
+  listen: Enable rke2-server
+
+- name: Start rke2-service
+  ansible.builtin.systemd:
+    name: rke2-server.service
+    state: started
+  become: true
+  listen: Start rke2-server

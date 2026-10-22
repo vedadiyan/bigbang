@@ -1,0 +1,62 @@
+- name: Install RKE2 
+  ansible.builtin.shell: curl -sfL https://get.rke2.io | sh -
+  environment:
+    INSTALL_RKE2_VERSION: "{{ version if version | length > 0 else omit }}"
+    INSTALL_RKE2_CHANNEL: latest 
+  args:
+    executable: /bin/bash
+    creates: /usr/local/bin/rke2
+
+- name: Create RKE2 config directory
+  ansible.builtin.file:
+    path: /etc/rancher/rke2
+    state: directory
+    mode: "0755"
+
+- name: Render RKE2 config
+  ansible.builtin.template:
+    src: config.yml.j2
+    dest: /etc/rancher/rke2/config.yaml
+    owner: root
+    group: root
+    mode: "0600"
+  notify: Enable rke2-service
+
+- name: Run enable handler
+  ansible.builtin.meta: flush_handlers
+
+- name: Trigger start handler
+  ansible.builtin.debug:
+    msg: Starting rke2-service
+  changed_when: true
+  notify: Start rke2-service
+
+- name: Run start handler
+  ansible.builtin.meta: flush_handlers
+
+- name: Configure KUBECONFIG in bashrc
+  ansible.builtin.lineinfile:
+    path: /root/.bashrc
+    line: 'export KUBECONFIG=/etc/rancher/rke2/rke2.yaml'
+    state: present
+
+- name: Add RKE2 kubectl to PATH in bashrc
+  ansible.builtin.lineinfile:
+    path: /root/.bashrc
+    line: 'export PATH=$PATH:/var/lib/rancher/rke2/bin'
+    state: present
+
+- name: Source bashrc
+  ansible.builtin.shell: source /root/.bashrc
+  args:
+    executable: /bin/bash
+
+# - name: Wait for RKE2 pods to become ready
+#   ansible.builtin.shell: kubectl wait --for=condition=Ready pods --all --all-namespaces --timeout=300s
+#   become: true
+#   when: seed_server | default(false) | bool
+
+# - name: Wait for RKE2 nodes to become ready
+#   ansible.builtin.shell: kubectl wait --for=condition=Ready nodes --all --timeout=300s
+#   become: true
+#   when: not (seed_server | default(false) | bool)

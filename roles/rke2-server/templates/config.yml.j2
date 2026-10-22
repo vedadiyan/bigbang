@@ -1,0 +1,6 @@
+{% if not (seed_server | default(false) | bool) %}
+server: https://{{ domain }}:9345
+token: "{{ token }}"
+{% endif %}
+tls-san: 
+    - "{{ domain }}"
