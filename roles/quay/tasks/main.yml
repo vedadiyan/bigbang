@@ -122,7 +122,7 @@
     restart_policy: always
     privileged: true
     publish:
-      - "{{ quay_port }}:8080"
+      - "{{ quay_port }}:{{ quay_port }}"
     volume:
       - "{{ quay }}/config:/conf/stack:Z"
       - "{{ quay }}/storage:/datastorage:Z"
