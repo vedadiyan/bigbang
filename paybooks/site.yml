@@ -3,6 +3,4 @@
   become: true
   roles:
     - init
-    - rke2-server
-    - metallb
-    - cleanup
+    - quay

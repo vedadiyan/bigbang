@@ -1,16 +1,32 @@
-- name: Uninstall pip
+- name: Update OS
   ansible.builtin.dnf:
-    name: pip
-    state: absent
+    name: "*"
+    state: latest
+    update_cache: true
 
-- name: Uninstall Ansible Core
+- name: Install RKE2 Requirements
   ansible.builtin.dnf:
-    name: ansible-core
-    state: absent
+    name: "kernel-modules-extra"
+    state: present
 
-- name: Uninstall Kubernetes Python packages
+- name: Install ACL
+  ansible.builtin.dnf:
+    name: "acl"
+    state: present
+
+- name: Install Pip
+  ansible.builtin.dnf:
+    name: "pip"
+    state: present    
+
+- name: Install Ansible Core
+  ansible.builtin.dnf:
+    name: "ansible-core"
+    state: present
+
+- name: Install kubernetes Python package
   ansible.builtin.pip:
-    name:
+    name: 
       - kubernetes
       - pyyaml
-    state: absent
+    state: present
