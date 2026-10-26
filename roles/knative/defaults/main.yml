@@ -1,1 +1,2 @@
  knative_version: knative-v1.20.0
+ knative_domain: knative.local
