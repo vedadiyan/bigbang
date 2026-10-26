@@ -17,12 +17,12 @@
 - name: Apply Knative Serving CRDs
   kubernetes.core.k8s:
     state: present
-    src: https://github.com/knative/serving/releases/download/knative-v1.20.0/serving-crds.yaml
+    src: https://github.com/knative/serving/releases/download/{{ knative_version }}/serving-crds.yaml
 
 - name: Apply Knative Serving core
   kubernetes.core.k8s:
     state: present
-    src: https://github.com/knative/serving/releases/download/knative-v1.20.0/serving-core.yaml
+    src: https://github.com/knative/serving/releases/download/{{ knative_version }}/serving-core.yaml
 
 - name: Patch Knative network ingress class
   kubernetes.core.k8s:
