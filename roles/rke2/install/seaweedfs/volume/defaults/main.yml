@@ -1,0 +1,4 @@
+seaweed_fs_volume_name: seaweed-fs-volume
+seaweed_fs_volume_service_name: 
+seaweed_fs_master_service_name:  seaweed-fs-master-service
+seaweed_fs_s3_replicas: 3

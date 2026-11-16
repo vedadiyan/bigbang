@@ -1,0 +1,4 @@
+seaweed_fs_filer_name: seaweed-fs-filer
+seaweed_fs_filer_service_name: seaweed-fs-filer-service
+seaweed_fs_master_service_name:  seaweed-fs-master-service
+seaweed_fs_replicas: 3

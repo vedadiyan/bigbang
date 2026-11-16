@@ -1,2 +1,3 @@
-seaweed_fs_name: seaweed-fs
+seaweed_fs_master_name: seaweed-fs-master
+seaweed_fs_master_service_name:  seaweed-fs-master-service
 seaweed_fs_replicas: 3
