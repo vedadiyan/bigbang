@@ -2,18 +2,18 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   labels:
-    app: {{ seaweed_fs_s3_name }}
-  name: {{ seaweed_fs_s3_name }}
+    app: {{ seaweed_fs_webdav_name }}
+  name: {{ seaweed_fs_webdav_name }}
 spec:
   replicas: 3
   selector:
     matchLabels:
-      app: {{ seaweed_fs_s3_name }}
+      app: {{ seaweed_fs_webdav_name }}
   strategy: {}
   template:
     metadata:
       labels:
-        app: {{ seaweed_fs_s3_name }}
+        app: {{ seaweed_fs_webdav_name }}
     spec:
       containers:
       - image: chrislusf/seaweedfs:latest
@@ -24,9 +24,8 @@ spec:
               fieldRef:
                 fieldPath: metadata.name
         args:
-          - s3
+          - webdav
           - -filer={{ seaweed_fs_filer_service_name }}:8888
-          - -ip=$(POD_NAME)
           - -ip.bind=0.0.0.0
-          - -port=8333
+          - -port=7333
 status: {}

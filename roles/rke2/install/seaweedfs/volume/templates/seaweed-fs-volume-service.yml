@@ -3,7 +3,7 @@ kind: Service
 metadata:
   name: {{ seaweed_fs_volume_service_name }}
 spec:
-  clusterIP: None
+  clusterIP: None 
   publishNotReadyAddresses: true
   selector:
     app: {{ seaweed_fs_volume_service_name }}

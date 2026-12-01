@@ -1,0 +1,81 @@
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ seaweed_fs_mount_name }}
+  labels:
+    app: {{ seaweed_fs_mount_name }}
+    app.kubernetes.io/component: mount
+    app.kubernetes.io/part-of: seaweedfs
+spec:
+  selector:
+    matchLabels:
+      app: {{ seaweed_fs_mount_name }}
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+  template:
+    metadata:
+      labels:
+        app: {{ seaweed_fs_mount_name }}
+        app.kubernetes.io/component: mount
+        app.kubernetes.io/part-of: seaweedfs
+    spec:
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      {{ ('priorityClassName: ' ~ seaweed_fs_mount_priority_class) if seaweed_fs_mount_priority_class | length > 0 else '' }}
+      nodeSelector: {{ seaweed_fs_mount_node_selector | to_json }}
+      tolerations: {{ seaweed_fs_mount_tolerations | to_json }}
+      initContainers:
+        - name: wait-for-filer
+          image: chrislusf/seaweedfs:{{ seaweed_fs_version | default('latest') }}
+          command:
+            - sh
+            - -c
+            - until nc -w 2 {{ seaweed_fs_filer_service_name }} {{ seaweed_fs_filer_port }} </dev/null; do echo waiting for filer; sleep 2; done
+      containers:
+        - name: mount
+          image: chrislusf/seaweedfs:{{ seaweed_fs_version | default('latest') }}
+          command: ["/usr/bin/weed"]
+          args:
+            - -logtostderr=true
+            - mount
+            - -filer={{ seaweed_fs_filer_service_name }}:{{ seaweed_fs_filer_port }}
+            - -dir={{ seaweed_fs_mount_path }}
+            - -dirAutoCreate
+            - -allowOthers
+{% for arg in seaweed_fs_mount_extra_args %}
+            - {{ arg | to_json }}
+{% endfor %}
+          securityContext:
+            privileged: true
+            runAsUser: 0
+            capabilities:
+              add: ["SYS_ADMIN"]
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "grep -qs ' {{ seaweed_fs_mount_path }} ' /proc/mounts"]
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 6
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "umount -l {{ seaweed_fs_mount_path }} || true"]
+          resources: {{ seaweed_fs_mount_resources | to_json }}
+          volumeMounts:
+            - name: fuse
+              mountPath: /dev/fuse
+            - name: mnt
+              mountPath: {{ seaweed_fs_mount_path }}
+              mountPropagation: Bidirectional
+      volumes:
+        - name: fuse
+          hostPath:
+            path: /dev/fuse
+            type: CharDevice
+        - name: mnt
+          hostPath:
+            path: {{ seaweed_fs_mount_path }}
+            type: DirectoryOrCreate

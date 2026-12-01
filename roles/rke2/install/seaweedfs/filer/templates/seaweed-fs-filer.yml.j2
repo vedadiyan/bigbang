@@ -1,0 +1,141 @@
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ seaweed_fs_filer_headless_service_name }}
+  labels:
+    app: {{ seaweed_fs_filer_name }}
+    app.kubernetes.io/component: filer
+    app.kubernetes.io/part-of: seaweedfs
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app: {{ seaweed_fs_filer_name }}
+  ports:
+    - name: http
+      port: {{ seaweed_fs_filer_port }}
+    - name: grpc
+      port: {{ seaweed_fs_filer_port | int + 10000 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ seaweed_fs_filer_service_name }}
+  labels:
+    app: {{ seaweed_fs_filer_name }}
+    app.kubernetes.io/component: filer
+    app.kubernetes.io/part-of: seaweedfs
+  annotations: {{ seaweed_fs_filer_service_annotations | to_json }}
+spec:
+  type: {{ seaweed_fs_filer_service_type }}
+  selector:
+    app: {{ seaweed_fs_filer_name }}
+  ports:
+    - name: http
+      port: {{ seaweed_fs_filer_port }}
+      targetPort: http
+    - name: grpc
+      port: {{ seaweed_fs_filer_port | int + 10000 }}
+      targetPort: grpc
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ seaweed_fs_filer_name }}
+  labels:
+    app: {{ seaweed_fs_filer_name }}
+    app.kubernetes.io/component: filer
+    app.kubernetes.io/part-of: seaweedfs
+spec:
+  serviceName: {{ seaweed_fs_filer_headless_service_name }}
+  replicas: {{ seaweed_fs_filer_replicas }}
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app: {{ seaweed_fs_filer_name }}
+  template:
+    metadata:
+      labels:
+        app: {{ seaweed_fs_filer_name }}
+        app.kubernetes.io/component: filer
+        app.kubernetes.io/part-of: seaweedfs
+      annotations:
+        checksum/filer-toml: {{ seaweed_fs_filer_toml | hash('sha256') }}
+    spec:
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 60
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app: {{ seaweed_fs_filer_name }}
+      containers:
+        - name: filer
+          image: chrislusf/seaweedfs:{{ seaweed_fs_version | default('latest') }}
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          args:
+            - filer
+            - -master={{ seaweed_fs_master_service }}
+            - -ip=$(POD_NAME).{{ seaweed_fs_filer_headless_service_name }}.$(POD_NAMESPACE)
+            - -ip.bind=0.0.0.0
+            - -port={{ seaweed_fs_filer_port }}
+            - -port.grpc={{ seaweed_fs_filer_port | int + 10000 }}
+            - -defaultStoreDir=/data
+{% for arg in seaweed_fs_filer_extra_args %}
+            - {{ arg | to_json }}
+{% endfor %}
+          ports:
+            - name: http
+              containerPort: {{ seaweed_fs_filer_port }}
+            - name: grpc
+              containerPort: {{ seaweed_fs_filer_port | int + 10000 }}
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 30
+          livenessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 10
+          resources: {{ seaweed_fs_filer_resources | to_json }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+{% if seaweed_fs_filer_toml | length > 0 %}
+            - name: filer-config
+              mountPath: /etc/seaweedfs
+              readOnly: true
+      volumes:
+        - name: filer-config
+          secret:
+            secretName: {{ seaweed_fs_filer_name }}-config
+{% endif %}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: {{ seaweed_fs_filer_volume_size }}
+         {{ ('storageClassName: ' ~ seaweed_storage_class) if seaweed_storage_class | length > 0 else '' }}

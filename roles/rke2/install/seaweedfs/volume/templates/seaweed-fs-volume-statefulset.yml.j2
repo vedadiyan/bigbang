@@ -1,0 +1,60 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ seaweed_fs_volume_name }}
+  labels:
+    app: {{ seaweed_fs_volume_name }}
+spec:
+  serviceName: {{ seaweed_fs_volume_name }}
+  replicas: 3
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app: {{ seaweed_fs_volume_name }}
+  template:
+    metadata:
+      labels:
+        app: {{ seaweed_fs_volume_name }}
+    spec:
+      containers:
+        - name: seaweedfs
+          image: chrislusf/seaweedfs:{{ seaweed_fs_version | default('latest') }}
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          args:
+            - volume
+            - -master={{ seaweed_fs_master_service }}:9333
+            - -ip=$(POD_NAME).{{ seaweed_fs_volume_name }}.$(POD_NAMESPACE).svc.cluster.local
+            - -ip.bind=0.0.0.0
+            - -port=8080
+            - -port.grpc=18080
+            - -dir=/data
+            - -max=100
+            - -dataCenter=dc1
+            - -rack=r1
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: grpc
+              containerPort: 18080
+          volumeMounts:
+            - name: data
+              mountPath: /data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {% if storage_class is defined %}
+        storageClassName: {{ storage_class }}
+        {% endif %}
+        resources:
+          requests:
+            storage: {{ seaweed_fs_volume_size | default('10Gi') }}
