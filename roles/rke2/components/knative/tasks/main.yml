@@ -1,0 +1,98 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Traefik is the Knative ingress here. It is RKE2's default from v1.36;
+# older clusters need rke2_ingress_controller: [traefik].
+- name: Check that RKE2 runs Traefik
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ knative_kubeconfig }}"
+    api_version: helm.cattle.io/v1
+    kind: HelmChart
+    name: rke2-traefik
+    namespace: kube-system
+  register: knative_traefik_chart
+
+- name: Fail if Traefik is not installed
+  ansible.builtin.assert:
+    that: knative_traefik_chart.resources | length > 0
+    fail_msg: >-
+      The rke2-traefik chart is not installed. Set rke2_ingress_controller: [traefik]
+      in the RKE2 role (or use RKE2 v1.36+) before installing Knative.
+    quiet: true
+
+# Also makes the Traefik chart create the RBAC the Knative provider needs.
+- name: Enable the Traefik Knative provider
+  kubernetes.core.k8s:
+    kubeconfig: "{{ knative_kubeconfig }}"
+    state: present
+    apply: true
+    template: rke2-traefik-config.yml.j2
+
+- name: Apply Knative Serving CRDs
+  kubernetes.core.k8s:
+    kubeconfig: "{{ knative_kubeconfig }}"
+    state: present
+    src: "https://github.com/knative/serving/releases/download/{{ knative_version }}/serving-crds.yaml"
+    wait: true
+    wait_condition:
+      type: Established
+      status: "True"
+    wait_timeout: "{{ knative_wait_timeout }}"
+
+- name: Apply Knative Serving core
+  kubernetes.core.k8s:
+    kubeconfig: "{{ knative_kubeconfig }}"
+    state: present
+    src: "https://github.com/knative/serving/releases/download/{{ knative_version }}/serving-core.yaml"
+
+- name: Set Traefik as the Knative ingress class
+  kubernetes.core.k8s:
+    kubeconfig: "{{ knative_kubeconfig }}"
+    state: patched
+    api_version: v1
+    kind: ConfigMap
+    name: config-network
+    namespace: "{{ knative_namespace }}"
+    definition:
+      data:
+        # canonical key; the legacy "ingress.class" is still read, but this one wins
+        ingress-class: traefik.ingress.networking.knative.dev
+
+- name: Set the Knative domain
+  kubernetes.core.k8s:
+    kubeconfig: "{{ knative_kubeconfig }}"
+    state: patched
+    api_version: v1
+    kind: ConfigMap
+    name: config-domain
+    namespace: "{{ knative_namespace }}"
+    definition:
+      data: "{{ {knative_domain: ''} }}"
+
+- name: Wait for Knative Serving
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ knative_kubeconfig }}"
+    kind: Deployment
+    name: "{{ item }}"
+    namespace: "{{ knative_namespace }}"
+    wait: true
+    wait_condition:
+      type: Available
+      status: "True"
+    wait_timeout: "{{ knative_wait_timeout }}"
+  loop:
+    - activator
+    - autoscaler
+    - controller
+    - webhook

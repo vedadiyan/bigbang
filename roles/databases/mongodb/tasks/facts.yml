@@ -1,0 +1,45 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Topology facts and validation, included by main.yml (kept separate so it can
+# be tested on its own).
+
+# Every host records its own address first, so the others can look it up.
+- name: Work out the MongoDB topology
+  ansible.builtin.set_fact:
+    _mongodb_address: "{{ database_address | default(ansible_host | default(inventory_hostname)) }}"
+    _mongodb_members: "{{ groups[mongodb_group][:1] if mongodb_mode == 'single' else groups[mongodb_group] }}"
+    _mongodb_dir: "{{ databases_base_dir }}/mongodb"
+
+- name: Work out MongoDB replica set members
+  ansible.builtin.set_fact:
+    _mongodb_is_first: "{{ inventory_hostname == _mongodb_members[0] }}"
+    _mongodb_member_hosts: "{{ _mongodb_members | map('extract', hostvars, '_mongodb_address') | map('regex_replace', '$', ':' ~ mongodb_port) | list }}"
+
+- name: Validate MongoDB settings
+  ansible.builtin.assert:
+    that:
+      - mongodb_mode in ['single', 'cluster']
+      - mongodb_mode != 'single' or groups[mongodb_group] | length == 1
+      - mongodb_mode != 'cluster' or (groups[mongodb_group] | length >= 3 and groups[mongodb_group] | length is odd)
+      - mongodb_root_username | length > 0
+      - mongodb_root_password | length > 0
+      - "'\n' not in mongodb_root_password"
+      - mongodb_keyfile_content is match('^[A-Za-z0-9+/=]{6,1024}$')
+    fail_msg: >-
+      mongodb_mode must be single (exactly one host in {{ mongodb_group }}) or cluster
+      (an odd number of hosts, 3 or more, so elections always have a majority). Set
+      mongodb_root_password, and mongodb_keyfile_content to 6-1024 base64 characters
+      (openssl rand -base64 756 | tr -d '\n'); keep both in ansible-vault.
+    quiet: true

@@ -1,0 +1,74 @@
+{#
+  Copyright 2026 Pouya Vedadiyan. All rights reserved.
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+#}
+{# Applied with server-side apply under its own field manager, so these
+   partial objects only own the fields below: the upstream manifest keeps
+   owning everything else, and dropping a field here removes it again. #}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-cmd-params-cm
+  namespace: argocd
+data:
+  # TLS ends at Traefik when the ingress is used; argocd-server then serves plain HTTP.
+  server.insecure: {{ (argocd_ingress_enabled | bool) | string | lower | to_json }}
+{% if argocd_hostname | length > 0 %}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-cm
+  namespace: argocd
+data:
+  # external URL, used for SSO callbacks and links in notifications
+  url: {{ ('https://' ~ argocd_hostname) | to_json }}
+{% endif %}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: argocd-server
+  namespace: argocd
+  annotations: {{ argocd_server_service_annotations | to_json }}
+spec:
+  type: {{ argocd_server_service_type }}
+{% if argocd_ingress_enabled | bool %}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: argocd-server
+  namespace: argocd
+spec:
+  ingressClassName: {{ argocd_ingress_class }}
+  rules:
+    - host: {{ argocd_hostname }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: argocd-server
+                port:
+                  name: http
+  tls:
+    - hosts:
+        - {{ argocd_hostname }}
+{% if argocd_ingress_tls_secret | length > 0 %}
+      secretName: {{ argocd_ingress_tls_secret }}
+{% endif %}
+{% endif %}

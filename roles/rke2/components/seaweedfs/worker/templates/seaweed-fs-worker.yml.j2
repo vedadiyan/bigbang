@@ -1,0 +1,65 @@
+{#
+  Copyright 2026 Pouya Vedadiyan. All rights reserved.
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+#}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ seaweed_fs_worker_name }}
+  labels:
+    app: {{ seaweed_fs_worker_name }}
+    app.kubernetes.io/component: worker
+    app.kubernetes.io/part-of: seaweedfs
+spec:
+  replicas: {{ seaweed_fs_worker_replicas }}
+  selector:
+    matchLabels:
+      app: {{ seaweed_fs_worker_name }}
+  template:
+    metadata:
+      labels:
+        app: {{ seaweed_fs_worker_name }}
+        app.kubernetes.io/component: worker
+        app.kubernetes.io/part-of: seaweedfs
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: worker
+          image: {{ seaweed_fs_image }}:{{ seaweed_fs_version }}
+          imagePullPolicy: {{ seaweed_fs_image_pull_policy }}
+          args:
+            # not in the image entrypoint's case list, so -logtostderr must be passed explicitly
+            - -logtostderr=true
+            - worker
+            # HTTP address; the worker connects to gRPC on <port> + 10000
+            - -admin={{ seaweed_fs_admin_service_name }}:{{ seaweed_fs_admin_port }}
+            - -jobType={{ seaweed_fs_worker_job_type }}
+            - -maxExecute={{ seaweed_fs_worker_max_execute }}
+            - -workingDir=/work
+{% for arg in seaweed_fs_worker_extra_args %}
+            - {{ arg | to_json }}
+{% endfor %}
+          resources: {{ seaweed_fs_worker_resources | to_json }}
+          volumeMounts:
+            - name: work
+              mountPath: /work
+      volumes:
+        - name: work
+{% if seaweed_fs_worker_work_dir_size_limit %}
+          emptyDir:
+            sizeLimit: {{ seaweed_fs_worker_work_dir_size_limit }}
+{% else %}
+          emptyDir: {}
+{% endif %}

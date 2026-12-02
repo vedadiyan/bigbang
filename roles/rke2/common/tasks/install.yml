@@ -1,0 +1,45 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Installs RKE2 once. Called by init-master and init-worker with
+# rke2_install_type set to "server" or "agent":
+#
+#   - ansible.builtin.include_role:
+#       name: rke2/common
+#       tasks_from: install
+#     vars:
+#       rke2_install_type: agent
+
+# The installer uses RPMs on RHEL-family hosts (binary in /usr/bin) and a
+# tarball elsewhere (/usr/local/bin), so check both. The unit file tells
+# whether this node type is installed (servers and agents share the binary).
+- name: Check for an existing RKE2 install of type {{ rke2_install_type }}
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /usr/lib/systemd/system/rke2-{{ rke2_install_type }}.service
+    - /usr/local/lib/systemd/system/rke2-{{ rke2_install_type }}.service
+  register: rke2_unit
+
+- name: Install RKE2 of type {{ rke2_install_type }}
+  ansible.builtin.shell: |
+    set -o pipefail
+    curl -sfL https://get.rke2.io | sh -
+  args:
+    executable: /bin/bash
+  environment: >-
+    {{ {'INSTALL_RKE2_TYPE': rke2_install_type, 'INSTALL_RKE2_CHANNEL': rke2_channel}
+       | combine({'INSTALL_RKE2_VERSION': rke2_version} if rke2_version | length > 0 else {}) }}
+  when: rke2_unit.results | selectattr('stat.exists') | list | length == 0
+  changed_when: true

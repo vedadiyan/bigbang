@@ -1,0 +1,42 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# RethinkDB in Podman, off the Kubernetes cluster.
+#   single:  one server (the only host in the group)
+#   cluster: every host in the group joins one cluster (2+; use 3+ so tables
+#            replicated 3 ways keep a majority when a server is down)
+rethinkdb_mode: single
+rethinkdb_group: rethinkdb
+
+rethinkdb_image: docker.io/library/rethinkdb
+rethinkdb_version: 2.4.4-bookworm-slim
+rethinkdb_container_name: rethinkdb
+rethinkdb_driver_port: 28015    # clients
+rethinkdb_cluster_port: 29015   # between servers
+rethinkdb_http_port: 8080       # web console
+
+# Required. Password of the "admin" account. Set when the cluster is first
+# created; RethinkDB keeps it from then on (see README to change it).
+# No "#" (RethinkDB's config file treats it as a comment).
+rethinkdb_admin_password: ""
+
+# Address the web console listens on. It has no login of its own, so the
+# default keeps it on the host; reach it through an SSH tunnel or a proxy.
+rethinkdb_http_bind: 127.0.0.1
+
+# Cache size in MB. "" = RethinkDB's default (about half of free RAM).
+rethinkdb_cache_size_mb: ""
+
+# Extra rethinkdb.conf options, e.g. {"cores": "4"}.
+rethinkdb_settings: {}

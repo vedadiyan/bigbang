@@ -1,0 +1,90 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Host requirements from https://longhorn.io/docs/1.13.0/deploy/install/
+# Runs on every RKE2 node (servers and workers), before the chart is installed:
+#
+#   - ansible.builtin.include_role:
+#       name: rke2/components/longhorn
+#       tasks_from: prerequisites
+
+- name: Install Longhorn host packages
+  ansible.builtin.dnf:
+    name: "{{ longhorn_packages }}"
+    state: present
+
+# Every iSCSI initiator needs a unique name; generate one if the package left it empty.
+- name: Ensure a unique iSCSI initiator name
+  ansible.builtin.shell: |
+    set -o pipefail
+    if ! grep -qs '^InitiatorName=' /etc/iscsi/initiatorname.iscsi; then
+      echo "InitiatorName=$(/sbin/iscsi-iname)" > /etc/iscsi/initiatorname.iscsi
+      echo generated
+    fi
+  args:
+    executable: /bin/bash
+  register: longhorn_iscsi_name
+  changed_when: "'generated' in longhorn_iscsi_name.stdout"
+
+- name: Load Longhorn kernel modules at boot
+  ansible.builtin.copy:
+    dest: /etc/modules-load.d/longhorn.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible (rke2/components/longhorn)
+      {{ longhorn_kernel_modules | join('\n') }}
+
+- name: Load Longhorn kernel modules now
+  ansible.builtin.command:
+    cmd: modprobe {{ item }}
+    creates: /sys/module/{{ item }}
+  loop: "{{ longhorn_kernel_modules }}"
+
+- name: Enable and start iscsid
+  ansible.builtin.systemd:
+    name: iscsid
+    enabled: true
+    state: started
+
+- name: Create the multipath drop-in directory
+  ansible.builtin.file:
+    path: /etc/multipath/conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: longhorn_multipath_blacklist | bool
+
+- name: Keep multipathd away from Longhorn devices
+  ansible.builtin.copy:
+    dest: /etc/multipath/conf.d/longhorn.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible (rke2/components/longhorn)
+      blacklist {
+          devnode "^sd[a-z0-9]+"
+      }
+  when: longhorn_multipath_blacklist | bool
+  register: longhorn_multipath_conf
+
+- name: Reload multipathd  # noqa: no-handler
+  ansible.builtin.systemd:
+    name: multipathd
+    state: reloaded
+  when: longhorn_multipath_conf is changed
+  failed_when: false

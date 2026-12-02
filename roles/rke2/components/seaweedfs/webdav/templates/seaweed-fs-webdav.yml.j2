@@ -1,0 +1,95 @@
+{#
+  Copyright 2026 Pouya Vedadiyan. All rights reserved.
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+#}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ seaweed_fs_webdav_service_name }}
+  labels:
+    app: {{ seaweed_fs_webdav_name }}
+    app.kubernetes.io/component: webdav
+    app.kubernetes.io/part-of: seaweedfs
+  annotations: {{ seaweed_fs_webdav_service_annotations | to_json }}
+spec:
+  type: {{ seaweed_fs_webdav_service_type }}
+  selector:
+    app: {{ seaweed_fs_webdav_name }}
+  ports:
+    - name: webdav
+      port: {{ seaweed_fs_webdav_port }}
+      targetPort: webdav
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ seaweed_fs_webdav_name }}
+  labels:
+    app: {{ seaweed_fs_webdav_name }}
+    app.kubernetes.io/component: webdav
+    app.kubernetes.io/part-of: seaweedfs
+spec:
+  replicas: {{ seaweed_fs_webdav_replicas }}
+  selector:
+    matchLabels:
+      app: {{ seaweed_fs_webdav_name }}
+  template:
+    metadata:
+      labels:
+        app: {{ seaweed_fs_webdav_name }}
+        app.kubernetes.io/component: webdav
+        app.kubernetes.io/part-of: seaweedfs
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: webdav
+          image: {{ seaweed_fs_image }}:{{ seaweed_fs_version }}
+          imagePullPolicy: {{ seaweed_fs_image_pull_policy }}
+          args:
+            # not in the image entrypoint's case list, so -logtostderr must be passed explicitly
+            - -logtostderr=true
+            - webdav
+            - -filer={{ seaweed_fs_filer_service_name }}:{{ seaweed_fs_filer_port }}
+            - -filer.path={{ seaweed_fs_webdav_filer_path }}
+            - -ip.bind=0.0.0.0
+            - -port={{ seaweed_fs_webdav_port }}
+            - -cacheDir=/cache
+{% for arg in seaweed_fs_webdav_extra_args %}
+            - {{ arg | to_json }}
+{% endfor %}
+          ports:
+            - name: webdav
+              containerPort: {{ seaweed_fs_webdav_port }}
+          readinessProbe:
+            tcpSocket:
+              port: webdav
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 30
+          livenessProbe:
+            tcpSocket:
+              port: webdav
+            initialDelaySeconds: 20
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources: {{ seaweed_fs_webdav_resources | to_json }}
+          volumeMounts:
+            - name: cache
+              mountPath: /cache
+      volumes:
+        - name: cache
+          emptyDir: {}

@@ -1,23 +1,40 @@
+{#
+  Copyright 2026 Pouya Vedadiyan. All rights reserved.
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+#}
+{% set db_uri = 'postgresql://' ~ (quay_db_user | urlencode | replace('/', '%2F')) ~ ':' ~ (quay_db_password | urlencode | replace('/', '%2F')) ~ '@postgresql:5432/quay' %}
+# Managed by Ansible (auxiliary/quay). Local edits are overwritten.
 AUTHENTICATION_TYPE: Database
-DB_URI: postgresql://{{ postgres_user }}:{{ postgres_password }}@{{ postgres_ip_result.stdout | trim  }}/quay
-DATABASE_SECRET_KEY: "{{ database_secret_key }}"
-SECRET_KEY: "{{ secret_key }}"
+DB_URI: {{ db_uri | to_json }}
+DATABASE_SECRET_KEY: {{ quay_database_secret_key | to_json }}
+SECRET_KEY: {{ quay_secret_key | to_json }}
 FEATURE_MAILING: false
+FEATURE_PROXY_CACHE: {{ quay_feature_proxy_cache | bool | to_json }}
 BUILDLOGS_REDIS:
-  host: {{ redis_ip_result.stdout | trim  }}
+  host: redis
   port: 6379
-  password: "{{ redis_password }}"
+  password: {{ quay_redis_password | to_json }}
 USER_EVENTS_REDIS:
-  host: {{ redis_ip_result.stdout | trim  }}
+  host: redis
   port: 6379
-  password: "{{ redis_password }}"
+  password: {{ quay_redis_password | to_json }}
 DISTRIBUTED_STORAGE_CONFIG:
   default:
     - LocalStorage
     - storage_path: /datastorage/registry
 DISTRIBUTED_STORAGE_PREFERENCE:
   - default
-SERVER_HOSTNAME: quay:{{ quay_port }}
+SERVER_HOSTNAME: {{ quay_server_hostname | to_json }}
 SETUP_COMPLETE: true
-SUPER_USERS:
-  - admin
+SUPER_USERS: {{ quay_super_users | to_json }}

@@ -1,0 +1,85 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Runs on every RKE2 node. In playbooks/rke2.yml it runs before RKE2 is
+# installed, so new nodes start with the registries in place; changes later
+# restart RKE2 on that node (see handlers/main.yml).
+
+- name: Validate registry definitions
+  ansible.builtin.assert:
+    that:
+      - item.name is defined and item.name | length > 0
+      - item.endpoint is not defined or item.endpoint is match('^https?://')
+      - item.username is not defined or item.password is defined
+      - item.token is not defined
+      - item.cert_file is not defined or item.key_file is defined
+      - item.mirror_for | default([]) | selectattr('registry', 'undefined') | list | length == 0
+    fail_msg: >-
+      Registry {{ item.name | default('(no name)') }}: needs a name; endpoint must
+      start with http:// or https://; username needs password (token is not
+      supported, use username/password); cert_file needs key_file; every
+      mirror_for entry needs a registry.
+    quiet: true
+  loop: "{{ rke2_registries }}"
+  loop_control:
+    label: "{{ item.name | default('(no name)') }}"
+
+- name: Add registry hosts to /etc/hosts
+  ansible.builtin.blockinfile:
+    path: /etc/hosts
+    marker: "# {mark} container registries (managed by Ansible)"
+    block: |
+      {% for entry in rke2_registries_hosts_entries %}
+      {{ entry.ip }} {{ entry.names | join(' ') }}
+      {% endfor %}
+    state: "{{ 'present' if rke2_registries_hosts_entries | length > 0 else 'absent' }}"
+
+- name: Create RKE2 registry directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /etc/rancher/rke2
+    - /etc/rancher/rke2/registries.d
+
+- name: Install registry CA certificates
+  ansible.builtin.copy:
+    dest: "/etc/rancher/rke2/registries.d/{{ item.name | regex_replace('[^A-Za-z0-9.-]', '_') }}-ca.crt"
+    content: "{{ item.ca_cert }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ rke2_registries | selectattr('ca_cert', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.name }}"
+  notify: Restart RKE2 for registry changes
+
+# Holds registry credentials: root only.
+- name: Write registries.yaml
+  ansible.builtin.template:
+    src: registries.yaml.j2
+    dest: /etc/rancher/rke2/registries.yaml
+    owner: root
+    group: root
+    mode: "0600"
+  notify: Restart RKE2 for registry changes
+
+# Restart now (if RKE2 is already running) rather than at the end of the play:
+# in playbooks/rke2.yml RKE2 is installed and started later in the same play,
+# and must not be restarted right after its first start.
+- name: Apply registry changes
+  ansible.builtin.meta: flush_handlers

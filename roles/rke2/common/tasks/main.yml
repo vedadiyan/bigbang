@@ -1,0 +1,79 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Runs as a dependency of init-master and init-worker (see their meta/main.yml).
+
+- name: Validate RKE2 settings
+  ansible.builtin.assert:
+    that:
+      - rke2_token | length > 0
+      - rke2_domain | length > 0
+    fail_msg: Set rke2_token (same value on every node, ansible-vault recommended) and rke2_domain.
+    quiet: true
+
+# --- Prerequisites (https://docs.rke2.io/known_issues) ----------------------
+
+- name: Gather service facts
+  ansible.builtin.service_facts:
+
+- name: Stop NetworkManager from managing CNI interfaces
+  ansible.builtin.copy:
+    dest: /etc/NetworkManager/conf.d/rke2-canal.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      [keyfile]
+      unmanaged-devices=interface-name:flannel*;interface-name:cali*;interface-name:tunl*;interface-name:vxlan.calico;interface-name:vxlan-v6.calico;interface-name:wireguard.cali;interface-name:wg-v6.cali
+  when:
+    - rke2_configure_networkmanager | bool
+    - "'NetworkManager.service' in ansible_facts.services"
+  register: rke2_nm_conf
+
+# A reload is enough before RKE2 is installed; afterwards RKE2 docs require a reboot.
+# Not a handler on purpose: the reload has to happen before RKE2 is installed.
+- name: Reload NetworkManager  # noqa: no-handler
+  ansible.builtin.systemd:
+    name: NetworkManager
+    state: reloaded
+  when: rke2_nm_conf is changed
+
+- name: Disable firewalld (conflicts with Canal networking)
+  ansible.builtin.systemd:
+    name: firewalld
+    state: stopped
+    enabled: false
+  when:
+    - rke2_disable_firewalld | bool
+    - "'firewalld.service' in ansible_facts.services"
+
+- name: Disable nm-cloud-setup (adds routes that break the CNI)
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: stopped
+    enabled: false
+  loop:
+    - nm-cloud-setup.service
+    - nm-cloud-setup.timer
+  when:
+    - rke2_disable_nm_cloud_setup | bool
+    - "'nm-cloud-setup.service' in ansible_facts.services"
+
+- name: Create RKE2 config directory
+  ansible.builtin.file:
+    path: /etc/rancher/rke2
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"

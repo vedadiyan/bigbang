@@ -1,0 +1,36 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+metallb_version: v0.16.2
+metallb_kubeconfig: /etc/rancher/rke2/rke2.yaml
+metallb_namespace: metallb-system
+
+# Addresses MetalLB may hand out to LoadBalancer services.
+# Ranges (192.168.169.200-192.168.169.220) or CIDRs (192.168.169.192/27). Required.
+metallb_addresses: []
+metallb_pool_name: default-pool
+metallb_auto_assign: true
+
+# Layer 2 mode: answers ARP/NDP for service IPs on the local network. No router setup needed.
+metallb_l2_enabled: true
+
+# BGP mode: announces service IPs to routers. Needs at least one peer.
+metallb_bgp_enabled: false
+metallb_bgp_my_asn: 64512
+# - name: tor1
+#   peer_address: 192.168.169.1
+#   peer_asn: 64513
+metallb_bgp_peers: []
+
+metallb_wait_timeout: 300

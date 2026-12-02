@@ -1,0 +1,49 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Installs the chart. Node checks and labels are in tasks/prerequisites.yml
+# and must run on the coco_node_group hosts first (playbooks/confidential-containers.yml).
+
+- name: Validate Confidential Containers settings
+  ansible.builtin.assert:
+    that:
+      - groups[coco_node_group] | default([]) | length > 0
+      - "'=' in coco_node_label"
+      - coco_shims | length > 0
+    fail_msg: >-
+      Put the nodes that should run confidential pods in the inventory group
+      {{ coco_node_group }}, give coco_node_label as key=value, and enable at
+      least one shim in coco_shims.
+    quiet: true
+
+- name: Apply Confidential Containers HelmChart
+  kubernetes.core.k8s:
+    kubeconfig: "{{ coco_kubeconfig }}"
+    state: present
+    apply: true
+    template: coco-helmchart.yml.j2
+
+# The Kata installer creates RuntimeClass kata-<shim> once it has set up the
+# runtimes on the nodes, so their presence marks a finished install.
+- name: Wait for the Confidential Containers runtime classes
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ coco_kubeconfig }}"
+    api_version: node.k8s.io/v1
+    kind: RuntimeClass
+    name: kata-{{ item }}
+  register: coco_runtimeclass
+  until: coco_runtimeclass.resources | length > 0
+  retries: "{{ (coco_wait_timeout | int / 15) | int }}"
+  delay: 15
+  loop: "{{ coco_shims }}"

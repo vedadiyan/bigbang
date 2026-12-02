@@ -1,4 +1,0 @@
-seaweed_fs_s3_name: seaweed-fs-s3
-seaweed_fs_s3_service_name: seaweed-fs-s3-service
-seaweed_fs_filer_service_name: seaweed-fs-filer
-seaweed_fs_s3_replicas: 3

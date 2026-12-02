@@ -1,128 +1,151 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+- name: Validate Quay secrets
+  ansible.builtin.assert:
+    that:
+      - quay_db_password | length > 0
+      - quay_redis_password | length > 0
+      - quay_database_secret_key | length > 0
+      - quay_secret_key | length > 0
+    fail_msg: >-
+      Set quay_db_password, quay_redis_password, quay_database_secret_key and
+      quay_secret_key (ansible-vault recommended).
+    quiet: true
+
 - name: Install Podman
   ansible.builtin.dnf:
-    name: "podman"
+    name: podman
     state: present
 
-- name: Install Podman Ansible collection
-  community.general.ansible_galaxy_install:
-    type: collection
-    name: containers.podman
+# restart_policy=always covers crashes; after a reboot, rootful containers
+# are only started again by podman-restart.service.
+- name: Start containers with restart policy "always" at boot
+  ansible.builtin.systemd:
+    name: podman-restart.service
+    enabled: true
 
-- name: Create PostgreSQL directory
+- name: Create Quay directories
   ansible.builtin.file:
-    path: "{{ quay }}/postgres"
+    path: "{{ quay_dir }}/{{ item }}"
     state: directory
-    mode: '0755'
-    
-- name: Set PostgreSQL directory ACL
-  ansible.builtin.command:
-    cmd: "setfacl -m u:26:-wx {{ quay }}/postgres"
-    creates: "{{ quay }}/postgres"
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - postgres
+    - config
+    - storage
 
-- name: Run PostgreSQL container
-  become: true
+# Quay runs as uid 1001 and must write image blobs here (per Quay's deployment docs).
+- name: Let the Quay user write to the storage directory
+  ansible.posix.acl:
+    path: "{{ quay_dir }}/storage"
+    entity: "1001"
+    etype: user
+    permissions: wx
+    state: present
+
+# Containers on this network resolve each other by container name, so the Quay
+# config uses names instead of container IPs (which change on every restart).
+- name: Create Quay network
+  containers.podman.podman_network:
+    name: "{{ quay_network }}"
+    state: present
+
+# --- PostgreSQL ---------------------------------------------------------------
+
+# Not published on the host: only Quay talks to it, over the private network.
+# The official image fixes ownership of its data directory itself.
+- name: Run PostgreSQL
   containers.podman.podman_container:
     name: postgresql
-    image: docker.io/library/postgres:10.12
+    image: "{{ quay_postgres_image }}"
     state: started
-    rm: true
+    restart_policy: always
+    network: "{{ quay_network }}"
     env:
-      POSTGRES_USER: "{{ postgres_user }}"
-      POSTGRES_PASSWORD: "{{ postgres_password }}"
+      POSTGRES_USER: "{{ quay_db_user }}"
+      POSTGRES_PASSWORD: "{{ quay_db_password }}"
       POSTGRES_DB: quay
-    publish:
-      - "5432:5432"
     volume:
-      - "{{ quay }}/postgres:/var/lib/postgresql/data:Z"
+      - "{{ quay_dir }}/postgres:/var/lib/postgresql/data:Z"
+  no_log: true
 
-- name: Wait for PostgreSQL to be ready
-  become: true
-  containers.podman.podman_container_info:
-    name: postgresql
-  register: postgres_info
-  until:
-    - postgres_info.containers | length > 0
-    - postgres_info.containers[0].State.Running
-  retries: 30
-  delay: 2
+- name: Wait for PostgreSQL to accept connections
+  ansible.builtin.command:
+    cmd: podman exec postgresql pg_isready -U {{ quay_db_user }} -d quay
+  register: quay_pg_ready
+  until: quay_pg_ready.rc == 0
+  retries: "{{ (quay_wait_timeout | int / 5) | int }}"
+  delay: 5
+  changed_when: false
 
-- name: Enable pg_trgm PostgreSQL extension
-  become: true
+- name: Enable the pg_trgm extension (required by Quay)
   ansible.builtin.command:
     cmd: >-
       podman exec postgresql
-      psql -d quay -U {{ postgres_user }}
-      -c "CREATE EXTENSION IF NOT EXISTS pg_trgm"
-  register: pg_trgm_result
-  changed_when: "'CREATE EXTENSION' in pg_trgm_result.stdout"
+      psql -d quay -U {{ quay_db_user }} -tAc "CREATE EXTENSION IF NOT EXISTS pg_trgm"
+  register: quay_pg_trgm
+  changed_when: "'NOTICE' not in quay_pg_trgm.stderr"
 
-- name: Get PostgreSQL container IP
-  become: true
-  ansible.builtin.command:
-    cmd: podman inspect -f '{{ "{{.NetworkSettings.IPAddress}}" }}' postgresql
-  register: postgres_ip_result
-  changed_when: false
+# --- Redis ---------------------------------------------------------------------
 
-- name: Run Redis container
+- name: Run Redis
   containers.podman.podman_container:
     name: redis
-    image: docker.io/library/redis:5.0.7
+    image: "{{ quay_redis_image }}"
     state: started
-    rm: true
-    publish:
-      - "6379:6379"
-    command: "--requirepass {{ redis_password }}"
+    restart_policy: always
+    network: "{{ quay_network }}"
+    command: ["redis-server", "--requirepass", "{{ quay_redis_password }}"]
+  no_log: true
 
-- name: Wait for Redis to be ready
-  become: true
-  containers.podman.podman_container_info:
-    name: redis
-  register: redis_info
-  until:
-    - redis_info.containers | length > 0
-    - redis_info.containers[0].State.Running
-  retries: 30
-  delay: 2    
+# --- Quay ------------------------------------------------------------------------
 
-- name: Get Redis container IP
-  ansible.builtin.command:
-    cmd: podman inspect -f '{{ "{{.NetworkSettings.IPAddress}}" }}' redis
-  register: redis_ip_result
-  changed_when: false
-
-- name: Create Quay config directory
-  ansible.builtin.file:
-    path: "{{ quay }}/config"
-    state: directory
-    mode: '0755'
-
+# Contains database and Redis passwords: readable only by the Quay user (uid 1001).
 - name: Render Quay configuration
   ansible.builtin.template:
     src: config.yml.j2
-    dest: "{{ quay }}/config/config.yaml"
-    mode: '0644'
+    dest: "{{ quay_dir }}/config/config.yaml"
+    owner: "1001"
+    group: root
+    mode: "0600"
+  notify: Restart Quay
 
-- name: Create Quay storage directory
-  ansible.builtin.file:
-    path: "{{ quay }}/storage"
-    state: directory
-    mode: '0755'
-
-- name: Set Quay storage ACL
-  ansible.builtin.command:
-    cmd: "setfacl -m u:1001:-wx {{ quay }}/storage"
-  changed_when: true
-
-- name: Run Quay container
-  become: true
+- name: Run Quay
   containers.podman.podman_container:
     name: quay
-    image: quay.io/projectquay/quay:3.17.6-arm64
+    image: "{{ quay_image }}"
     state: started
     restart_policy: always
-    privileged: true
+    network: "{{ quay_network }}"
     publish:
-      - "{{ quay_port }}:{{ quay_port }}"
+      - "{{ quay_port }}:8080"
     volume:
-      - "{{ quay }}/config:/conf/stack:Z"
-      - "{{ quay }}/storage:/datastorage:Z"
+      - "{{ quay_dir }}/config:/conf/stack:Z"
+      - "{{ quay_dir }}/storage:/datastorage:Z"
+  register: quay_container
+
+- name: Apply config changes
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait for Quay to become healthy
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ quay_port }}/health/instance"
+    status_code: 200
+  register: quay_health
+  until: quay_health.status == 200
+  retries: "{{ (quay_wait_timeout | int / 10) | int }}"
+  delay: 10

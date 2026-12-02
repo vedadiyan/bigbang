@@ -1,0 +1,45 @@
+{#
+  Copyright 2026 Pouya Vedadiyan. All rights reserved.
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+#}
+{# Built as two dicts (mirrors, configs) in a single pass and serialised once.
+   - mirrors.<name>: the registry itself, pointing at its endpoint.
+   - mirrors.<other>: for each mirror_for entry, the endpoint is appended to
+     <other>'s endpoint list (with its rewrite rules).
+   - configs.<endpoint host>: auth and TLS, keyed by the host containerd
+     actually connects to. #}
+{% set acc = namespace(mirrors={}, configs={}) %}
+{% for r in rke2_registries %}
+{%   set endpoint = r.endpoint | default('https://' ~ r.name) %}
+{%   set endpoint_host = endpoint | regex_replace('^[a-z]+://', '') | regex_replace('/.*$', '') %}
+{%   set own = acc.mirrors[r.name] | default({}) %}
+{%   set acc.mirrors = acc.mirrors | combine({r.name: own | combine({'endpoint': own.endpoint | default([]) + [endpoint]})}) %}
+{%   for m in r.mirror_for | default([]) %}
+{%     set other = acc.mirrors[m.registry] | default({}) %}
+{%     set rewrite = {'rewrite': (other.rewrite | default({})) | combine(m.rewrite)} if m.rewrite is defined else {} %}
+{%     set acc.mirrors = acc.mirrors | combine({m.registry: other | combine({'endpoint': other.endpoint | default([]) + [endpoint]}, rewrite)}) %}
+{%   endfor %}
+{%   set auth = {'username': r.username, 'password': r.password} if r.username is defined else {} %}
+{%   set ca = {'ca_file': '/etc/rancher/rke2/registries.d/' ~ (r.name | regex_replace('[^A-Za-z0-9.-]', '_')) ~ '-ca.crt'} if r.ca_cert is defined else ({'ca_file': r.ca_file} if r.ca_file is defined else {}) %}
+{%   set client = {'cert_file': r.cert_file, 'key_file': r.key_file} if r.cert_file is defined else {} %}
+{%   set skip = {'insecure_skip_verify': r.insecure_skip_verify | bool} if r.insecure_skip_verify is defined else {} %}
+{%   set tls = ca | combine(client, skip) %}
+{%   set config = ({'auth': auth} if auth else {}) | combine({'tls': tls} if tls else {}) %}
+{%   if config %}
+{%     set acc.configs = acc.configs | combine({endpoint_host: config}) %}
+{%   endif %}
+{% endfor %}
+# Managed by Ansible (rke2/registries). Local edits are overwritten.
+# RKE2 reads this file at startup; the role restarts RKE2 when it changes.
+{{ {'mirrors': acc.mirrors, 'configs': acc.configs} | to_nice_yaml(indent=2) }}

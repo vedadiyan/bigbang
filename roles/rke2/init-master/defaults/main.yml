@@ -1,1 +1,27 @@
-domain: "rke.local"
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Server-only settings. Settings shared with worker nodes (version, token,
+# domain, prerequisites) are in rke2/common.
+
+# true on the first server only; it creates the cluster. Others join it.
+rke2_seed_server: false
+
+# Ingress controller(s), e.g. [traefik]. Empty = RKE2's default
+# (Traefik from v1.36, ingress-nginx before). Knative needs Traefik.
+rke2_ingress_controller: []
+
+# Extra keys merged into the server's /etc/rancher/rke2/config.yaml
+# (see RKE2 server config docs).
+rke2_config_extra: {}

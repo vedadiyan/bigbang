@@ -1,0 +1,25 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+seaweed_fs_worker_name: seaweed-fs-worker
+seaweed_fs_worker_replicas: 1
+# Job types this worker serves: all | default (light jobs only) | heavy (erasure coding),
+# or explicit names: vacuum,volume_balance,ec_balance,erasure_coding,admin_script
+seaweed_fs_worker_job_type: all
+seaweed_fs_worker_max_execute: 4
+# Scratch space for maintenance jobs (EC encoding copies whole volumes here).
+# "" = no limit on the emptyDir.
+seaweed_fs_worker_work_dir_size_limit: ""
+seaweed_fs_worker_extra_args: []
+seaweed_fs_worker_resources: {}

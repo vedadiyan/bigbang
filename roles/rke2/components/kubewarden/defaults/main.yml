@@ -1,0 +1,51 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Kubewarden admission controller (unified admission-controller chart, which
+# replaces the deprecated kubewarden-crds/-controller/-defaults charts),
+# installed by RKE2's helm-controller.
+kubewarden_chart_version: 6.2.0
+kubewarden_chart_repo: https://charts.kubewarden.io
+kubewarden_release: kubewarden-controller
+kubewarden_namespace: kubewarden
+kubewarden_kubeconfig: /etc/rancher/rke2/rke2.yaml
+
+# Default PolicyServer (runs the policies).
+kubewarden_policy_server_enabled: true
+kubewarden_policy_server_replicas: 1
+
+# Audit scanner: periodically checks existing resources against the policies.
+kubewarden_audit_scanner_enabled: true
+
+# Kubewarden's recommended baseline policies (no privilege escalation, no
+# host namespaces, no privileged pods, capabilities, hostPath, ...).
+kubewarden_recommended_policies_enabled: true
+# monitor: only report violations (audit scanner / policy reports)
+# protect: reject violating requests
+kubewarden_policy_mode: monitor
+
+# Namespaces exempt from the recommended policies, on top of the chart's own
+# list of system namespaces (kube-system, longhorn-system, ...). These are the
+# namespaces where components of this platform legitimately run privileged
+# pods; adjust them if you renamed those namespaces.
+kubewarden_skip_namespaces:
+  - metallb-system                  # MetalLB speaker: host network, NET_RAW
+  - monitoring                      # node-exporter: host network/PID, hostPath
+  - seaweedfs                       # FUSE mount DaemonSet: privileged
+  - coco-system                     # Confidential Containers (kata-deploy): privileged host installer
+
+# Extra chart values, deep-merged over the generated ones.
+kubewarden_values_extra: {}
+
+kubewarden_wait_timeout: 600

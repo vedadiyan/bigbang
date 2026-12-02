@@ -1,9 +1,0 @@
-seaweed_fs_master_name: seaweed-fs-master
-seaweed_fs_master_service_name: seaweed-fs-master-service  
-seaweed_fs_master_port: 9333
-seaweed_fs_master_replicas: 3        
-seaweed_fs_master_volume_size: 2Gi
-seaweed_fs_master_volume_size_limit_mb: 1024   
-seaweed_fs_master_telemetry: true              
-seaweed_fs_master_extra_args: []
-seaweed_fs_master_resources: {}

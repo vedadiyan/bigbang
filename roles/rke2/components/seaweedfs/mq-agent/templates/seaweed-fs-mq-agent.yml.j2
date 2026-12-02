@@ -1,0 +1,89 @@
+{#
+  Copyright 2026 Pouya Vedadiyan. All rights reserved.
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+#}
+{% set broker_addresses %}{% for i in range(seaweed_fs_mq_broker_replicas | int) %}{{ seaweed_fs_mq_broker_name }}-{{ i }}.{{ seaweed_fs_mq_broker_service_name }}.{{ seaweed_fs_namespace }}:{{ seaweed_fs_mq_broker_port }}{{ '' if loop.last else ',' }}{% endfor %}{% endset %}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ seaweed_fs_mq_agent_service_name }}
+  labels:
+    app: {{ seaweed_fs_mq_agent_name }}
+    app.kubernetes.io/component: mq-agent
+    app.kubernetes.io/part-of: seaweedfs
+  annotations: {{ seaweed_fs_mq_agent_service_annotations | to_json }}
+spec:
+  type: {{ seaweed_fs_mq_agent_service_type }}
+  selector:
+    app: {{ seaweed_fs_mq_agent_name }}
+  ports:
+    - name: grpc
+      port: {{ seaweed_fs_mq_agent_port }}
+      targetPort: grpc
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ seaweed_fs_mq_agent_name }}
+  labels:
+    app: {{ seaweed_fs_mq_agent_name }}
+    app.kubernetes.io/component: mq-agent
+    app.kubernetes.io/part-of: seaweedfs
+spec:
+  replicas: {{ seaweed_fs_mq_agent_replicas }}
+  selector:
+    matchLabels:
+      app: {{ seaweed_fs_mq_agent_name }}
+  template:
+    metadata:
+      labels:
+        app: {{ seaweed_fs_mq_agent_name }}
+        app.kubernetes.io/component: mq-agent
+        app.kubernetes.io/part-of: seaweedfs
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: mq-agent
+          image: {{ seaweed_fs_image }}:{{ seaweed_fs_version }}
+          imagePullPolicy: {{ seaweed_fs_image_pull_policy }}
+          args:
+            # not in the image entrypoint's case list, so -logtostderr must be passed explicitly
+            - -logtostderr=true
+            - mq.agent
+            - -broker={{ broker_addresses }}
+            # explicit: listen on the pod network, not just loopback
+            - -ip.bind=0.0.0.0
+            - -port={{ seaweed_fs_mq_agent_port }}
+{% for arg in seaweed_fs_mq_agent_extra_args %}
+            - {{ arg | to_json }}
+{% endfor %}
+          ports:
+            - name: grpc
+              containerPort: {{ seaweed_fs_mq_agent_port }}
+          readinessProbe:
+            tcpSocket:
+              port: grpc
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 30
+          livenessProbe:
+            tcpSocket:
+              port: grpc
+            initialDelaySeconds: 20
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources: {{ seaweed_fs_mq_agent_resources | to_json }}

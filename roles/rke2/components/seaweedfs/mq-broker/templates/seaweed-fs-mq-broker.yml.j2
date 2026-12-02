@@ -1,0 +1,130 @@
+{#
+  Copyright 2026 Pouya Vedadiyan. All rights reserved.
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+#}
+{% set master_addresses %}{% for i in range(seaweed_fs_master_replicas | int) %}{{ seaweed_fs_master_name }}-{{ i }}.{{ seaweed_fs_master_service_name }}.{{ seaweed_fs_namespace }}:{{ seaweed_fs_master_port }}{{ '' if loop.last else ',' }}{% endfor %}{% endset %}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ seaweed_fs_mq_broker_service_name }}
+  labels:
+    app: {{ seaweed_fs_mq_broker_name }}
+    app.kubernetes.io/component: mq-broker
+    app.kubernetes.io/part-of: seaweedfs
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app: {{ seaweed_fs_mq_broker_name }}
+  ports:
+    - name: grpc
+      port: {{ seaweed_fs_mq_broker_port }}
+      targetPort: grpc
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ seaweed_fs_mq_broker_name }}
+  labels:
+    app: {{ seaweed_fs_mq_broker_name }}
+    app.kubernetes.io/component: mq-broker
+    app.kubernetes.io/part-of: seaweedfs
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: {{ seaweed_fs_mq_broker_name }}
+---
+# A StatefulSet (no volumes) rather than a Deployment: each broker registers its
+# -ip with the master, so it needs a stable, resolvable per-pod DNS name.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ seaweed_fs_mq_broker_name }}
+  labels:
+    app: {{ seaweed_fs_mq_broker_name }}
+    app.kubernetes.io/component: mq-broker
+    app.kubernetes.io/part-of: seaweedfs
+spec:
+  serviceName: {{ seaweed_fs_mq_broker_service_name }}
+  replicas: {{ seaweed_fs_mq_broker_replicas }}
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app: {{ seaweed_fs_mq_broker_name }}
+  template:
+    metadata:
+      labels:
+        app: {{ seaweed_fs_mq_broker_name }}
+        app.kubernetes.io/component: mq-broker
+        app.kubernetes.io/part-of: seaweedfs
+    spec:
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app: {{ seaweed_fs_mq_broker_name }}
+      containers:
+        - name: mq-broker
+          image: {{ seaweed_fs_image }}:{{ seaweed_fs_version }}
+          imagePullPolicy: {{ seaweed_fs_image_pull_policy }}
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          args:
+            # not in the image entrypoint's case list, so -logtostderr must be passed explicitly
+            - -logtostderr=true
+            - mq.broker
+            - -master={{ master_addresses }}
+            - -ip=$(POD_NAME).{{ seaweed_fs_mq_broker_service_name }}.{{ seaweed_fs_namespace }}
+            - -ip.bind=0.0.0.0
+            - -port={{ seaweed_fs_mq_broker_port }}
+            - -logFlushInterval={{ seaweed_fs_mq_broker_log_flush_interval }}
+{% if seaweed_fs_mq_broker_data_center %}
+            - -dataCenter={{ seaweed_fs_mq_broker_data_center }}
+{% endif %}
+{% if seaweed_fs_mq_broker_rack %}
+            - -rack={{ seaweed_fs_mq_broker_rack }}
+{% endif %}
+{% for arg in seaweed_fs_mq_broker_extra_args %}
+            - {{ arg | to_json }}
+{% endfor %}
+          ports:
+            - name: grpc
+              containerPort: {{ seaweed_fs_mq_broker_port }}
+          # gRPC only, no HTTP health endpoint
+          readinessProbe:
+            tcpSocket:
+              port: grpc
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 30
+          livenessProbe:
+            tcpSocket:
+              port: grpc
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources: {{ seaweed_fs_mq_broker_resources | to_json }}

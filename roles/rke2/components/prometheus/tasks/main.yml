@@ -1,0 +1,106 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+- name: Validate Prometheus settings
+  ansible.builtin.assert:
+    that:
+      - not (prometheus_grafana_enabled | bool) or prometheus_grafana_admin_password | length > 0
+      - prometheus_replicas | int >= 1
+    fail_msg: Set prometheus_grafana_admin_password (ansible-vault recommended), or disable Grafana.
+    quiet: true
+
+# Created up front: the Grafana admin Secret has to exist before the chart installs.
+# Grafana applies these credentials only when its database is first created;
+# see the README for changing the password later.
+- name: Create monitoring namespace
+  kubernetes.core.k8s:
+    kubeconfig: "{{ prometheus_kubeconfig }}"
+    state: present
+    api_version: v1
+    kind: Namespace
+    name: "{{ prometheus_namespace }}"
+
+- name: Apply Grafana admin credentials secret
+  kubernetes.core.k8s:
+    kubeconfig: "{{ prometheus_kubeconfig }}"
+    state: present
+    apply: true
+    template: prometheus-grafana-secret.yml.j2
+  when: prometheus_grafana_enabled | bool
+  no_log: true
+
+- name: Apply kube-prometheus-stack HelmChart
+  kubernetes.core.k8s:
+    kubeconfig: "{{ prometheus_kubeconfig }}"
+    state: present
+    apply: true
+    template: prometheus-helmchart.yml.j2
+
+# --- Readiness ------------------------------------------------------------------
+# helm-controller installs the chart asynchronously, so poll until the objects
+# exist, then until they are ready.
+
+- name: Wait for kube-prometheus-stack deployments
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ prometheus_kubeconfig }}"
+    kind: Deployment
+    namespace: "{{ prometheus_namespace }}"
+    label_selectors:
+      - app.kubernetes.io/instance={{ prometheus_release }}
+    wait: true
+    wait_condition:
+      type: Available
+      status: "True"
+    wait_timeout: 60
+  register: prometheus_deployments
+  until: prometheus_deployments.resources | length > 0
+  retries: "{{ (prometheus_wait_timeout | int / 15) | int }}"
+  delay: 15
+
+- name: Wait for Prometheus
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ prometheus_kubeconfig }}"
+    api_version: monitoring.coreos.com/v1
+    kind: Prometheus
+    namespace: "{{ prometheus_namespace }}"
+    label_selectors:
+      - app.kubernetes.io/instance={{ prometheus_release }}
+    wait: true
+    wait_condition:
+      type: Available
+      status: "True"
+    wait_timeout: 60
+  register: prometheus_servers
+  until: prometheus_servers.resources | length > 0
+  retries: "{{ (prometheus_wait_timeout | int / 15) | int }}"
+  delay: 15
+
+- name: Wait for Alertmanager
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ prometheus_kubeconfig }}"
+    api_version: monitoring.coreos.com/v1
+    kind: Alertmanager
+    namespace: "{{ prometheus_namespace }}"
+    label_selectors:
+      - app.kubernetes.io/instance={{ prometheus_release }}
+    wait: true
+    wait_condition:
+      type: Available
+      status: "True"
+    wait_timeout: 60
+  register: prometheus_alertmanagers
+  until: prometheus_alertmanagers.resources | length > 0
+  retries: "{{ (prometheus_wait_timeout | int / 15) | int }}"
+  delay: 15
+  when: prometheus_alertmanager_enabled | bool

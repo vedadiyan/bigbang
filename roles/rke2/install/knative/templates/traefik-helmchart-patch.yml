@@ -1,8 +1,0 @@
-{
-  "spec": {
-    "set": {
-      "experimental.knative": "true",
-      "providers.knative.enabled": "true"
-    }
-  }
-}

@@ -1,0 +1,89 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Runs on every host in rethinkdb_group. Tasks run host by host in lockstep:
+# every server starts in the same task; the joining ones retry until the
+# first is reachable.
+
+- name: Work out the topology and validate settings
+  ansible.builtin.include_tasks: facts.yml
+
+- name: Open RethinkDB ports
+  ansible.builtin.include_role:
+    name: databases/common
+    tasks_from: firewall
+  vars:
+    databases_ports: >-
+      {{ [rethinkdb_driver_port]
+         + ([rethinkdb_cluster_port] if rethinkdb_mode == 'cluster' else [])
+         + ([rethinkdb_http_port] if rethinkdb_http_bind not in ['127.0.0.1', 'localhost', '::1'] else []) }}
+
+- name: Create RethinkDB directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  loop:
+    - "{{ _rethinkdb_dir }}"
+    - "{{ _rethinkdb_dir }}/data"
+    - "{{ _rethinkdb_dir }}/conf"
+
+# The first server's file holds the admin password: root only (the image runs
+# as root).
+- name: Write rethinkdb.conf
+  ansible.builtin.template:
+    src: rethinkdb.conf.j2
+    dest: "{{ _rethinkdb_dir }}/conf/rethinkdb.conf"
+    owner: root
+    group: root
+    mode: "0600"
+  register: _rethinkdb_conf
+  no_log: true
+
+- name: Run RethinkDB
+  containers.podman.podman_container:
+    name: "{{ rethinkdb_container_name }}"
+    image: "{{ rethinkdb_image }}:{{ rethinkdb_version }}"
+    state: started
+    restart_policy: always
+    network: host
+    volume:
+      - "{{ _rethinkdb_dir }}/data:/data:Z"
+      - "{{ _rethinkdb_dir }}/conf:/etc/rethinkdb:ro,Z"
+    command: ["rethinkdb", "--config-file", "/etc/rethinkdb/rethinkdb.conf"]
+  register: _rethinkdb_container
+
+# RethinkDB reads its config file only at startup.
+- name: Restart RethinkDB to load the changed configuration  # noqa: no-handler
+  ansible.builtin.command:
+    cmd: podman restart {{ rethinkdb_container_name }}
+  changed_when: true
+  when:
+    - _rethinkdb_conf is changed
+    - _rethinkdb_container is not changed
+
+- name: Wait for the RethinkDB driver port
+  ansible.builtin.wait_for:
+    host: "{{ _rethinkdb_address }}"
+    port: "{{ rethinkdb_driver_port }}"
+    timeout: 300
+
+- name: Wait for the RethinkDB cluster port
+  ansible.builtin.wait_for:
+    host: "{{ _rethinkdb_address }}"
+    port: "{{ rethinkdb_cluster_port }}"
+    timeout: 300
+  when: rethinkdb_mode == 'cluster'

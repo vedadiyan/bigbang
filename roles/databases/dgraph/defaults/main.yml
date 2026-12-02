@@ -1,0 +1,50 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Dgraph in Podman, off the Kubernetes cluster. Every host runs an Alpha
+# (data); the first dgraph_zero_count hosts also run a Zero (coordination).
+#   single:  one Zero + one Alpha (the only host in the group)
+#   cluster: an Alpha on every host in the group (3+), Zeros on the first
+#            dgraph_zero_count hosts. Alphas form groups of dgraph_replicas;
+#            data is sharded across the groups.
+dgraph_mode: single
+dgraph_group: dgraph
+
+dgraph_image: docker.io/dgraph/dgraph
+dgraph_version: v25.5.1
+
+# cluster mode: Alpha replicas per group (1 or an odd number). The host count
+# must be a multiple of it.
+dgraph_replicas: 3
+
+# cluster mode: number of Zeros (odd, so the Zero raft group keeps a majority).
+dgraph_zero_count: 3
+
+# Shifts every Dgraph port by this amount (Zero 5080/6080, Alpha 7080/8080/9080).
+dgraph_port_offset: 0
+
+# Required. ACL is always on:
+#   dgraph_acl_secret      HMAC secret for login tokens, 32+ characters, the
+#                          same on every Alpha (openssl rand -hex 32)
+#   dgraph_admin_password  password for the "groot" admin user
+dgraph_acl_secret: ""
+dgraph_admin_password: ""
+
+# Networks allowed to call admin operations (schema changes, backups, ...),
+# comma-separated CIDRs or IPs. "" = localhost only (Dgraph's default).
+dgraph_admin_whitelist: ""
+
+# Extra arguments for each process.
+dgraph_zero_extra_args: []
+dgraph_alpha_extra_args: []

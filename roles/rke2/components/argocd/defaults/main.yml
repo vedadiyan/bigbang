@@ -1,0 +1,42 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+argocd_version: v3.6.4
+argocd_kubeconfig: /etc/rancher/rke2/rke2.yaml
+# The namespace is fixed: the upstream manifests bind their service accounts
+# in "argocd" by name.
+
+# High-availability manifests: several replicas and Redis HA with required
+# pod anti-affinity. Needs at least 3 schedulable nodes.
+argocd_ha: false
+
+# Admin password as a bcrypt hash. Empty = keep Argo CD's generated one
+# (secret argocd-initial-admin-secret). Generate a hash with either:
+#   argocd account bcrypt --password '<password>'
+#   htpasswd -nbBC 10 "" '<password>' | tr -d ':\n'
+# Keep it in ansible-vault.
+argocd_admin_password_bcrypt: ""
+
+# Expose the UI/API through RKE2's Traefik. TLS ends at Traefik, so
+# argocd-server runs in insecure (plain HTTP) mode behind it.
+argocd_ingress_enabled: false
+argocd_hostname: ""                 # e.g. argocd.example.com (required with the ingress)
+argocd_ingress_class: traefik       # RKE2's Traefik IngressClass
+argocd_ingress_tls_secret: ""       # "" = Traefik's default certificate
+
+# Alternative exposure: LoadBalancer through MetalLB (keeps Argo CD's own TLS).
+argocd_server_service_type: ClusterIP
+argocd_server_service_annotations: {}
+
+argocd_wait_timeout: 600

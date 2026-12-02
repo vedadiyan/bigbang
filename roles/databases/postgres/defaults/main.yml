@@ -1,0 +1,45 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# PostgreSQL in Podman, off the Kubernetes cluster.
+#   single:  one server (the only host in the group)
+#   cluster: a primary plus streaming-replication hot standbys (all hosts in
+#            the group); the primary is the first host unless set below.
+postgres_mode: single
+postgres_group: postgres
+
+postgres_image: docker.io/library/postgres
+postgres_version: "18.7"            # 19.0 is the newest major; 18.x is the mature line
+postgres_container_name: postgres
+postgres_port: 5432
+postgres_shm_size: 256m             # Podman's 64m default is too small for parallel queries
+
+# Required. Password of the "postgres" superuser (ansible-vault).
+postgres_superuser_password: ""
+
+# cluster mode: role the standbys replicate with (password required).
+postgres_replication_user: replicator
+postgres_replication_password: ""
+# Inventory name of the primary. "" = first host in the group.
+postgres_primary: ""
+# Comma-separated standby names for synchronous commit, e.g. "ANY 1 (*)".
+# "" = asynchronous replication.
+postgres_synchronous_standby_names: ""
+
+# Networks allowed to connect (password auth, scram-sha-256).
+postgres_allowed_cidrs:
+  - 0.0.0.0/0
+
+# Extra server settings, passed as -c name=value (override the role's).
+postgres_settings: {}

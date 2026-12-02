@@ -1,0 +1,53 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Confidential Containers (CoCo): Kata Containers runtimes that run pods in
+# hardware-isolated, attestable VMs (Intel TDX, AMD SEV-SNP), installed with
+# the upstream Helm chart by RKE2's helm-controller.
+#
+# Chart 0.23.0 is the latest release published with a tag; CoCo 0.24.0 is
+# announced but its chart release (and tag) had not happened yet.
+coco_chart: oci://ghcr.io/confidential-containers/charts/confidential-containers
+coco_chart_version: 0.23.0
+coco_release: coco
+coco_namespace: coco-system
+coco_kubeconfig: /etc/rancher/rke2/rke2.yaml
+
+# Nodes that run confidential pods: the hosts in this inventory group are
+# checked, labelled with coco_node_label, and the Kata installer DaemonSet
+# runs only on nodes with that label.
+coco_node_group: coco_nodes
+coco_node_label: confidential-computing=enabled
+
+# Runtimes (Kata shims) to install. Each becomes RuntimeClass kata-<shim>.
+#   qemu-tdx                Intel TDX hardware
+#   qemu-snp                AMD SEV-SNP hardware
+#   qemu-coco-dev           CoCo stack without TEE hardware (testing only)
+#   qemu-coco-dev-runtime-rs  the same with the Rust shim
+#   qemu-nvidia-gpu-tdx / qemu-nvidia-gpu-snp  confidential GPUs
+coco_shims:
+  - qemu-tdx
+  - qemu-snp
+  - qemu-coco-dev
+  - qemu-coco-dev-runtime-rs
+
+# CoCo requires SELinux to be disabled or not enforcing; RHEL enforces it by
+# default. false: the play fails on enforcing nodes and explains why.
+# true: switch those nodes to permissive (lowers the host's protection).
+coco_selinux_permissive: false
+
+# Extra chart values, deep-merged over the generated ones.
+coco_values_extra: {}
+
+coco_wait_timeout: 900

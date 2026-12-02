@@ -1,0 +1,57 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+- name: Apply SeaweedFS S3 config secret
+  kubernetes.core.k8s:
+    kubeconfig: "{{ seaweed_fs_kubeconfig }}"
+    namespace: "{{ seaweed_fs_namespace }}"
+    state: present
+    apply: true
+    template: seaweed-fs-s3-secret.yml.j2
+  register: seaweed_fs_s3_config_result
+  when: seaweed_fs_s3_config | length > 0
+  no_log: true
+
+- name: Apply SeaweedFS S3 gateway
+  kubernetes.core.k8s:
+    kubeconfig: "{{ seaweed_fs_kubeconfig }}"
+    namespace: "{{ seaweed_fs_namespace }}"
+    state: present
+    apply: true
+    template: seaweed-fs-s3.yml.j2
+    wait: "{{ seaweed_fs_wait }}"
+    wait_timeout: "{{ seaweed_fs_wait_timeout }}"
+  register: seaweed_fs_s3_result
+
+# s3.json is only read at startup. If only the config changed, the pods
+# were not rolled by the apply above, so roll them here.
+- name: Restart SeaweedFS S3 gateway to load changed s3.json
+  kubernetes.core.k8s:
+    kubeconfig: "{{ seaweed_fs_kubeconfig }}"
+    namespace: "{{ seaweed_fs_namespace }}"
+    state: patched
+    api_version: apps/v1
+    kind: Deployment
+    name: "{{ seaweed_fs_s3_name }}"
+    definition:
+      spec:
+        template:
+          metadata:
+            annotations:
+              kubectl.kubernetes.io/restartedAt: "{{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}"
+    wait: "{{ seaweed_fs_wait }}"
+    wait_timeout: "{{ seaweed_fs_wait_timeout }}"
+  when:
+    - seaweed_fs_s3_config_result is changed
+    - seaweed_fs_s3_result is not changed

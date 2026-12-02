@@ -1,0 +1,98 @@
+{#
+  Copyright 2026 Pouya Vedadiyan. All rights reserved.
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+#}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ seaweed_fs_mount_name }}
+  labels:
+    app: {{ seaweed_fs_mount_name }}
+    app.kubernetes.io/component: mount
+    app.kubernetes.io/part-of: seaweedfs
+spec:
+  selector:
+    matchLabels:
+      app: {{ seaweed_fs_mount_name }}
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+  template:
+    metadata:
+      labels:
+        app: {{ seaweed_fs_mount_name }}
+        app.kubernetes.io/component: mount
+        app.kubernetes.io/part-of: seaweedfs
+    spec:
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+{% if seaweed_fs_mount_priority_class %}
+      priorityClassName: {{ seaweed_fs_mount_priority_class }}
+{% endif %}
+      nodeSelector: {{ seaweed_fs_mount_node_selector | to_json }}
+      tolerations: {{ seaweed_fs_mount_tolerations | to_json }}
+      containers:
+        - name: mount
+          image: {{ seaweed_fs_image }}:{{ seaweed_fs_version }}
+          imagePullPolicy: {{ seaweed_fs_image_pull_policy }}
+          # bypass the image entrypoint: it drops to the unprivileged seaweed user, FUSE needs root
+          command: ["/usr/bin/weed"]
+          args:
+            - -logtostderr=true
+            - mount
+            - -filer={{ seaweed_fs_filer_service_name }}:{{ seaweed_fs_filer_port }}
+            - -filer.path={{ seaweed_fs_mount_filer_path }}
+            - -dir={{ seaweed_fs_mount_path }}
+            - -dirAutoCreate
+            - -allowOthers
+            - -cacheDir=/cache
+            - -cacheCapacityMB={{ seaweed_fs_mount_cache_capacity_mb }}
+{% for arg in seaweed_fs_mount_extra_args %}
+            - {{ arg | to_json }}
+{% endfor %}
+          securityContext:
+            privileged: true    # required for /dev/fuse and Bidirectional mount propagation
+            runAsUser: 0
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "grep -qs ' {{ seaweed_fs_mount_path }} ' /proc/mounts"]
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 30
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "umount -l {{ seaweed_fs_mount_path }} || true"]
+          resources: {{ seaweed_fs_mount_resources | to_json }}
+          volumeMounts:
+            - name: fuse
+              mountPath: /dev/fuse
+            - name: mnt
+              mountPath: {{ seaweed_fs_mount_path }}
+              mountPropagation: Bidirectional
+            - name: cache
+              mountPath: /cache
+      volumes:
+        - name: fuse
+          hostPath:
+            path: /dev/fuse
+            type: CharDevice
+        - name: mnt
+          hostPath:
+            path: {{ seaweed_fs_mount_path }}
+            type: DirectoryOrCreate
+        - name: cache
+          emptyDir: {}

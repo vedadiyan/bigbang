@@ -1,0 +1,62 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+nats_kubeconfig: /etc/rancher/rke2/rke2.yaml
+nats_namespace: nats
+
+nats_image: docker.io/library/nats
+# Alpine variant, as in the official Helm chart: the preStop hook runs
+# `nats-server` from PATH, which the scratch-based image doesn't provide.
+nats_version: 2.15.3-alpine
+nats_image_pull_policy: IfNotPresent
+
+nats_name: nats
+nats_service_name: nats             # client service (port 4222)
+nats_headless_service_name: nats-headless
+# 1 for tests; 3 (or another odd number) for production. JetStream
+# replicated streams need a majority of servers to stay writable.
+nats_replicas: 3
+
+nats_client_port: 4222
+nats_cluster_port: 6222
+nats_monitor_port: 8222
+
+nats_service_type: ClusterIP
+nats_service_annotations: {}
+
+# JetStream (persistence). The file store lives on a PVC per server and is
+# capped at the PVC size.
+nats_jetstream_enabled: true
+nats_jetstream_volume_size: 10Gi
+nats_storage_class: ""              # "" = cluster default (Longhorn when installed; RKE2 ships none)
+# Memory store limit, e.g. 1Gi. 0 disables memory-backed streams.
+# Keep it below the container memory limit.
+nats_jetstream_max_memory: "0"
+
+# Client authentication. When enabled, clients must use this user/password.
+# The password is required; keep it in ansible-vault.
+nats_auth_enabled: true
+nats_user: nats
+nats_password: ""
+
+# Graceful shutdown: lame-duck mode moves clients to other servers first.
+nats_lame_duck_grace_period: 10s
+nats_lame_duck_duration: 30s
+
+# Raw nats.conf text appended verbatim (leafnodes, websocket, mqtt, limits ...).
+nats_extra_config: ""
+
+nats_resources: {}
+nats_wait: true
+nats_wait_timeout: 600
