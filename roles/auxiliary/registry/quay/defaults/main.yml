@@ -22,7 +22,7 @@ quay_server_hostname: "quay:8080"
 
 # Image tags are per architecture for this build. Use the tag that matches
 # the host CPU (the -arm64 suffix is for ARM hosts).
-quay_image: quay.io/projectquay/quay:3.17.6-arm64
+quay_image: quay.io/projectquay/quay:3.17.6
 # Red Hat's Quay 3.17 deployment docs use PostgreSQL 15 and Redis 6.
 # Data created by an older PostgreSQL major version must be dumped and
 # restored before switching; PostgreSQL will not start on it.
