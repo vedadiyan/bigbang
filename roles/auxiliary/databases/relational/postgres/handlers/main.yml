@@ -1,0 +1,21 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# pg_hba.conf is re-read on reload; no restart needed.
+- name: Reload PostgreSQL configuration
+  ansible.builtin.command:
+    cmd: podman exec {{ postgres_container_name }} psql -U postgres -p {{ postgres_port }} -tAX -c "SELECT pg_reload_conf()"
+  register: _postgres_reload
+  failed_when: false   # container not created yet on the very first run
+  changed_when: _postgres_reload.rc == 0

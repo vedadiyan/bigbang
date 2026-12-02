@@ -1,0 +1,35 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Worker-only settings. Settings shared with servers (version, token, domain,
+# prerequisites) are in rke2/common.
+
+# Kubernetes node name. Empty = the host's hostname (RKE2's default).
+rke2_worker_node_name: ""
+
+# Labels and taints applied when the node registers, e.g.
+#   rke2_worker_node_labels: ["node-role.kubernetes.io/worker=true", "storage=fast"]
+#   rke2_worker_node_taints: ["dedicated=gpu:NoSchedule"]
+# RKE2 only applies these when the node first joins; changing them later
+# needs kubectl label / taint.
+rke2_worker_node_labels: []
+rke2_worker_node_taints: []
+
+# Extra keys merged into the worker's /etc/rancher/rke2/config.yaml
+# (see RKE2 agent config docs).
+rke2_worker_config_extra: {}
+
+# Inventory group of the servers. The role uses the first one to confirm the
+# worker shows up as Ready. Empty, or a group not in the inventory = skip.
+rke2_worker_server_group: rke2_servers

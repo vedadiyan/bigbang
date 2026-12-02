@@ -1,0 +1,41 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Valkey in Podman, off the Kubernetes cluster.
+#   single:  one server (the only host in the group)
+#   cluster: Valkey Cluster (sharded, with replicas) across all hosts in the
+#            group: hosts / (valkey_cluster_replicas + 1) masters, at least 3
+valkey_mode: single
+valkey_group: valkey
+
+valkey_image: docker.io/valkey/valkey
+valkey_version: "9.2.1"
+valkey_container_name: valkey
+valkey_port: 6379                  # cluster bus: valkey_port + 10000
+
+# Required. Password for clients and for replicas talking to their master.
+valkey_password: ""
+
+# cluster mode: replicas per master (0 = masters only, no failover).
+valkey_cluster_replicas: 1
+valkey_cluster_node_timeout: 5000  # ms before a node is considered failing
+
+# Persistence: append-only file (every write) in addition to RDB snapshots.
+valkey_appendonly: true
+# Memory cap, e.g. 4gb. "" = no limit (set one in production).
+valkey_maxmemory: ""
+valkey_maxmemory_policy: noeviction
+
+# Extra valkey.conf directives, e.g. {"timeout": "300", "tcp-keepalive": "60"}.
+valkey_settings: {}

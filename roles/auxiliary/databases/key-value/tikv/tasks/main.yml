@@ -1,0 +1,163 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+- name: Work out the topology and validate settings
+  ansible.builtin.include_tasks: facts.yml
+
+- name: Open TiKV ports
+  ansible.builtin.include_role:
+    name: auxiliary/databases/common
+    tasks_from: firewall
+  vars:
+    databases_ports: >-
+      {{ ([tikv_pd_client_port, tikv_pd_peer_port] if _tikv_runs_pd | bool else [])
+         + [tikv_port, tikv_status_port] }}
+
+- name: Create TiKV directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  loop:
+    - "{{ _tikv_dir }}"
+    - "{{ _tikv_dir }}/pd"
+    - "{{ _tikv_dir }}/tikv"
+    - "{{ _tikv_dir }}/conf"
+
+# PD
+- name: Check for existing PD data
+  ansible.builtin.stat:
+    path: "{{ _tikv_dir }}/pd/member"
+  register: _tikv_pd_data
+
+- name: Work out how this PD server starts
+  ansible.builtin.set_fact:
+    _tikv_pd_existing: >-
+      {{ _tikv_pd_members | select('in', ansible_play_hosts) | map('extract', hostvars)
+         | selectattr('_tikv_pd_data.stat.exists') | map(attribute='inventory_hostname') | list }}
+
+- name: Work out PD join mode
+  ansible.builtin.set_fact:
+    # New PD servers join a running cluster through --join; the first set
+    # bootstraps together with initial-cluster.
+    _tikv_pd_joining: "{{ _tikv_runs_pd | bool and _tikv_pd_existing | length > 0 and not _tikv_pd_data.stat.exists }}"
+    _tikv_pd_initial_cluster: >-
+      {{ _tikv_pd_members | map('extract', hostvars, '_tikv_pd_name')
+         | zip(_tikv_pd_members | map('extract', hostvars, '_tikv_host')
+               | map('regex_replace', '^(.*)$', 'http://\1:' ~ tikv_pd_peer_port))
+         | map('join', '=') | join(',') }}
+
+- name: Write the PD configuration
+  ansible.builtin.template:
+    src: pd.toml.j2
+    dest: "{{ _tikv_dir }}/conf/pd.toml"
+    owner: root
+    group: root
+    mode: "0644"
+  when: _tikv_runs_pd | bool
+  notify: Restart PD one server at a time
+
+- name: Run PD
+  containers.podman.podman_container:
+    name: tikv-pd
+    image: "{{ tikv_pd_image }}:{{ tikv_version }}"
+    state: started
+    restart_policy: always
+    network: host
+    volume:
+      - "{{ _tikv_dir }}/pd:/data:Z"
+      - "{{ _tikv_dir }}/conf/pd.toml:/etc/pd/pd.toml:ro,Z"
+    command: "{{ ['--config=/etc/pd/pd.toml'] + tikv_pd_extra_args }}"
+  # One host at a time: PD servers joining a running cluster must not race.
+  throttle: 1
+  when: _tikv_runs_pd | bool
+
+- name: Wait for PD
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ tikv_pd_client_port }}/pd/api/v1/health"
+  register: _tikv_pd_health
+  until: _tikv_pd_health.status == 200 and (_tikv_pd_health.json | selectattr('health') | list | length) >= 1
+  retries: 90
+  delay: 2
+  when: _tikv_runs_pd | bool
+
+- name: Set the number of copies per Region
+  ansible.builtin.uri:
+    url: "http://{{ _tikv_pd_endpoints[0] }}/pd/api/v1/config/replicate"
+    method: POST
+    body_format: json
+    body: "{{ {'max-replicas': _tikv_replicas | int} }}"
+  run_once: true
+
+# TiKV
+- name: Write the TiKV configuration
+  ansible.builtin.template:
+    src: tikv.toml.j2
+    dest: "{{ _tikv_dir }}/conf/tikv.toml"
+    owner: root
+    group: root
+    mode: "0644"
+  register: _tikv_conf
+
+- name: Run TiKV
+  containers.podman.podman_container:
+    name: tikv
+    image: "{{ tikv_image }}:{{ tikv_version }}"
+    state: started
+    restart_policy: always
+    network: host
+    ulimit:
+      - nofile=1000000:1000000       # TiKV refuses to start below 82920
+    volume:
+      - "{{ _tikv_dir }}/tikv:/data:Z"
+      - "{{ _tikv_dir }}/conf/tikv.toml:/etc/tikv/tikv.toml:ro,Z"
+    command: >-
+      {{ ['--config=/etc/tikv/tikv.toml',
+          '--data-dir=/data',
+          '--addr=0.0.0.0:' ~ tikv_port,
+          '--advertise-addr=' ~ _tikv_host ~ ':' ~ tikv_port,
+          '--status-addr=0.0.0.0:' ~ tikv_status_port,
+          '--advertise-status-addr=' ~ _tikv_host ~ ':' ~ tikv_status_port,
+          '--pd=' ~ (_tikv_pd_endpoints | join(','))] + tikv_extra_args }}
+  register: _tikv_container
+
+- name: Restart TiKV to load the changed configuration  # noqa: no-handler
+  ansible.builtin.command:
+    cmd: podman restart tikv
+  changed_when: true
+  throttle: 1
+  when:
+    - _tikv_conf is changed
+    - _tikv_container is not changed
+
+- name: Wait for TiKV
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ tikv_status_port }}/status"
+  register: _tikv_status
+  until: _tikv_status.status == 200
+  retries: 90
+  delay: 2
+
+- name: Wait until PD reports every store Up
+  ansible.builtin.uri:
+    url: "http://{{ _tikv_pd_endpoints[0] }}/pd/api/v1/stores"
+  register: _tikv_stores
+  until: >-
+    (_tikv_stores.json.stores | default([])
+     | selectattr('store.state_name', 'equalto', 'Up') | list | length) >= _tikv_members | length
+  retries: 90
+  delay: 2
+  run_once: true

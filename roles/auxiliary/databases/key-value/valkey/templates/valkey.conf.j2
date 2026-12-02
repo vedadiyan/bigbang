@@ -1,0 +1,41 @@
+{#
+  Copyright 2026 Pouya Vedadiyan. All rights reserved.
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+#}
+{#- Valkey config strings are double-quoted; only backslash and quote need escaping. -#}
+{% set pw = '"' ~ (valkey_password | replace('\\', '\\\\') | replace('"', '\\"')) ~ '"' %}
+# Managed by Ansible (auxiliary/databases/key-value/valkey). Local edits are overwritten.
+bind 0.0.0.0 -::*
+port {{ valkey_port }}
+dir /data
+requirepass {{ pw }}
+masterauth {{ pw }}
+appendonly {{ 'yes' if valkey_appendonly | bool else 'no' }}
+{% if valkey_maxmemory | length > 0 %}
+maxmemory {{ valkey_maxmemory }}
+{% endif %}
+maxmemory-policy {{ valkey_maxmemory_policy }}
+{% if valkey_mode == 'cluster' %}
+
+# Valkey Cluster
+cluster-enabled yes
+cluster-config-file nodes.conf
+cluster-node-timeout {{ valkey_cluster_node_timeout }}
+cluster-announce-ip {{ _valkey_address }}
+cluster-announce-port {{ valkey_port }}
+cluster-announce-bus-port {{ valkey_port | int + 10000 }}
+{% endif %}
+{% for key, value in valkey_settings.items() %}
+{{ key }} {{ value }}
+{% endfor %}

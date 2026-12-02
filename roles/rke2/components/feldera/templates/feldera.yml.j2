@@ -1,0 +1,105 @@
+{#
+  Copyright 2026 Pouya Vedadiyan. All rights reserved.
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+#}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: feldera
+  namespace: {{ feldera_namespace }}
+  labels: {app: feldera}
+spec:
+  selector: {app: feldera}
+  ports:
+    - {name: http, port: 8080, targetPort: http}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: feldera
+  namespace: {{ feldera_namespace }}
+  labels: {app: feldera}
+spec:
+  serviceName: feldera
+  replicas: 1                 # the open-source manager is a single instance
+  selector:
+    matchLabels: {app: feldera}
+  template:
+    metadata:
+      labels: {app: feldera}
+    spec:
+      securityContext:
+        runAsUser: 1000         # ubuntu user in the image
+        runAsGroup: 1000
+        fsGroup: 1000
+      containers:
+        - name: pipeline-manager
+          image: {{ feldera_image }}:{{ feldera_version }}
+          # Appended to the image's entrypoint arguments. Kubernetes expands
+          # $(FELDERA_DB_URL) from the Secret, so the password is not in the manifest.
+          args: ["--db-connection-string=$(FELDERA_DB_URL)"]
+          env:
+            - name: FELDERA_DB_URL
+              valueFrom:
+                secretKeyRef: {name: feldera-db, key: connection_url}
+            - {name: AUTH_PROVIDER, value: {{ feldera_auth_provider | to_json }}}
+{% if feldera_auth_provider != 'none' %}
+            - {name: FELDERA_AUTH_ISSUER, value: {{ feldera_auth_issuer | to_json }}}
+            - {name: FELDERA_AUTH_CLIENT_ID, value: {{ feldera_auth_client_id | to_json }}}
+{% endif %}
+            - {name: RUST_LOG, value: "info,actix_web=error,tokio_postgres=info"}
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 60
+            periodSeconds: 30
+          resources: {{ feldera_resources | to_json }}
+          volumeMounts:
+            - {name: data, mountPath: /home/ubuntu/.feldera}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+{% if feldera_storage_class | length > 0 %}
+        storageClassName: {{ feldera_storage_class }}
+{% endif %}
+        resources:
+          requests:
+            storage: {{ feldera_volume_size }}
+{% if feldera_hostname | length > 0 %}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: feldera
+  namespace: {{ feldera_namespace }}
+spec:
+  ingressClassName: {{ feldera_ingress_class }}
+  rules:
+    - host: {{ feldera_hostname }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: feldera
+                port: {name: http}
+{% endif %}

@@ -1,17 +1,28 @@
-- name: Install RKE2 
-  ansible.builtin.shell: curl -sfL https://get.rke2.io | sh -
-  environment:
-    INSTALL_RKE2_VERSION: "{{ version if version | length > 0 else omit }}"
-    INSTALL_RKE2_CHANNEL: latest 
-  args:
-    executable: /bin/bash
-    creates: /usr/local/bin/rke2
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
 
-- name: Create RKE2 config directory
-  ansible.builtin.file:
-    path: /etc/rancher/rke2
-    state: directory
-    mode: "0755"
+# Shared settings, prerequisites and the config directory come from rke2/common
+# (a dependency in meta/main.yml).
+
+- name: Install RKE2 server
+  ansible.builtin.include_role:
+    name: rke2/common
+    tasks_from: install
+  vars:
+    rke2_install_type: server
+
+# --- Configure and start -----------------------------------------------------
 
 - name: Render RKE2 config
   ansible.builtin.template:
@@ -20,43 +31,40 @@
     owner: root
     group: root
     mode: "0600"
-  notify: Enable rke2-service
+  notify: Restart rke2-server
 
-- name: Run enable handler
+- name: Enable and start rke2-server
+  ansible.builtin.systemd:
+    name: rke2-server.service
+    enabled: true
+    state: started
+    daemon_reload: true
+  register: rke2_started
+
+# A fresh start already read the new config; only restart if it was running before.
+- name: Apply config changes
   ansible.builtin.meta: flush_handlers
 
-- name: Trigger start handler
-  ansible.builtin.debug:
-    msg: Starting rke2-service
-  changed_when: true
-  notify: Start rke2-service
+- name: Wait for the kubeconfig
+  ansible.builtin.wait_for:
+    path: /etc/rancher/rke2/rke2.yaml
+    timeout: "{{ rke2_wait_timeout }}"
 
-- name: Run start handler
-  ansible.builtin.meta: flush_handlers
+- name: Wait for the Kubernetes API
+  ansible.builtin.command:
+    cmd: /var/lib/rancher/rke2/bin/kubectl --kubeconfig /etc/rancher/rke2/rke2.yaml get --raw /readyz
+  register: rke2_readyz
+  until: rke2_readyz.rc == 0
+  retries: "{{ (rke2_wait_timeout | int / 10) | int }}"
+  delay: 10
+  changed_when: false
 
-- name: Configure KUBECONFIG in bashrc
-  ansible.builtin.lineinfile:
+# --- Convenience for interactive root shells ---------------------------------
+
+- name: Put kubectl and the kubeconfig on root's shell
+  ansible.builtin.blockinfile:
     path: /root/.bashrc
-    line: 'export KUBECONFIG=/etc/rancher/rke2/rke2.yaml'
-    state: present
-
-- name: Add RKE2 kubectl to PATH in bashrc
-  ansible.builtin.lineinfile:
-    path: /root/.bashrc
-    line: 'export PATH=$PATH:/var/lib/rancher/rke2/bin'
-    state: present
-
-- name: Source bashrc
-  ansible.builtin.shell: source /root/.bashrc
-  args:
-    executable: /bin/bash
-
-# - name: Wait for RKE2 pods to become ready
-#   ansible.builtin.shell: kubectl wait --for=condition=Ready pods --all --all-namespaces --timeout=300s
-#   become: true
-#   when: seed_server | default(false) | bool
-
-# - name: Wait for RKE2 nodes to become ready
-#   ansible.builtin.shell: kubectl wait --for=condition=Ready nodes --all --timeout=300s
-#   become: true
-#   when: not (seed_server | default(false) | bool)
+    marker: "# {mark} RKE2 (managed by Ansible)"
+    block: |
+      export KUBECONFIG=/etc/rancher/rke2/rke2.yaml
+      export PATH=$PATH:/var/lib/rancher/rke2/bin

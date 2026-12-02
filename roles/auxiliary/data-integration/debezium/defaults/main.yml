@@ -1,0 +1,42 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Debezium Server runs one container per pipeline (one source connector
+# and one sink). It has no clustering of its own:
+# single: every pipeline runs on the one host.
+# cluster: pipelines are spread over the hosts (round-robin, or the host a
+#          pipeline names). With a shared offset store (Redis/Valkey or JDBC)
+#          a pipeline can be moved to another host and resume where it stopped.
+debezium_mode: single
+debezium_group: debezium
+
+debezium_image: quay.io/debezium/server
+debezium_version: 3.7.1.Final
+
+# Pipelines. Each: name (lowercase letters, digits, '-'), optional host,
+# and properties: Debezium Server settings by their full names, e.g.
+#   - name: orders
+#     properties:
+#       debezium.source.connector.class: io.debezium.connector.postgresql.PostgresConnector
+#       debezium.source.database.hostname: 10.10.0.51
+#       ...
+#       debezium.sink.type: nats-jetstream
+#       debezium.sink.nats-jetstream.url: nats://10.0.0.200:4222
+debezium_pipelines: []
+
+# Each pipeline's health endpoint port: base + its position on the host.
+debezium_http_port_base: 8080
+
+# Java heap per pipeline, e.g. "-Xmx1g"; empty uses the image default.
+debezium_java_opts: ""

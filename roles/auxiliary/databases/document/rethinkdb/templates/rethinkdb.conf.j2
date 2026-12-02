@@ -1,0 +1,45 @@
+{#
+  Copyright 2026 Pouya Vedadiyan. All rights reserved.
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+#}
+# Managed by Ansible (auxiliary/databases/document/rethinkdb). Local edits are overwritten.
+# Same options as the command line, without the leading "--".
+server-name={{ _rethinkdb_server_name }}
+directory=/data
+canonical-address={{ _rethinkdb_address }}
+bind-driver=all
+bind-cluster=all
+bind-http={{ rethinkdb_http_bind }}
+driver-port={{ rethinkdb_driver_port }}
+cluster-port={{ rethinkdb_cluster_port }}
+http-port={{ rethinkdb_http_port }}
+no-update-check
+{% if rethinkdb_cache_size_mb | string | length > 0 %}
+cache-size={{ rethinkdb_cache_size_mb }}
+{% endif %}
+{% if _rethinkdb_is_first | bool %}
+# Sets the admin password when this server creates the cluster.
+initial-password={{ rethinkdb_admin_password }}
+{% else %}
+# A server without a password can't join a password-protected cluster; with
+# "auto" it starts with a random one and takes the cluster's admin password
+# when it synchronises.
+initial-password=auto
+{%   for peer in _rethinkdb_join %}
+join={{ peer }}
+{%   endfor %}
+{% endif %}
+{% for key, value in rethinkdb_settings.items() %}
+{{ key }}={{ value }}
+{% endfor %}

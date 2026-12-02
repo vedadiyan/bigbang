@@ -1,0 +1,87 @@
+{#
+  Copyright 2026 Pouya Vedadiyan. All rights reserved.
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+#}
+{% set rke2_input %}
+[INPUT]
+    Name systemd
+    Tag host.*
+    Systemd_Filter _SYSTEMD_UNIT=rke2-server.service
+    Systemd_Filter _SYSTEMD_UNIT=rke2-agent.service
+    Read_From_Tail On
+{% endset %}
+{% set rke2_output %}
+[OUTPUT]
+    Name loki
+    Match host.*
+    Host {{ _fluent_bit_loki_host }}
+    Port {{ fluent_bit_loki_port }}
+    Labels job=rke2, cluster={{ fluent_bit_cluster_name }}
+    Label_Keys $_HOSTNAME,$_SYSTEMD_UNIT
+    Line_Format json
+{% endset %}
+{% set values = {
+     'kind': 'DaemonSet',
+     'resources': fluent_bit_resources,
+     'tolerations': [{'operator': 'Exists'}],
+     'daemonSetVolumes': [
+       {'name': 'varlog', 'hostPath': {'path': '/var/log'}},
+       {'name': 'etcmachineid', 'hostPath': {'path': '/etc/machine-id', 'type': 'File'}}],
+     'daemonSetVolumeMounts': [
+       {'name': 'varlog', 'mountPath': '/var/log'},
+       {'name': 'etcmachineid', 'mountPath': '/etc/machine-id', 'readOnly': true}],
+     'config': {
+       'inputs': '[INPUT]\n'
+                 '    Name tail\n'
+                 '    Path /var/log/containers/*.log\n'
+                 '    multiline.parser cri\n'
+                 '    Tag kube.*\n'
+                 '    DB /var/log/fluent-bit-containers.db\n'
+                 '    Mem_Buf_Limit 50MB\n'
+                 '    Skip_Long_Lines On\n'
+                 ~ ('\n' ~ rke2_input if fluent_bit_collect_rke2_logs | bool else ''),
+       'filters': '[FILTER]\n'
+                  '    Name kubernetes\n'
+                  '    Match kube.*\n'
+                  '    Merge_Log On\n'
+                  '    Keep_Log Off\n'
+                  '    K8S-Logging.Parser On\n'
+                  '    K8S-Logging.Exclude On\n',
+       'outputs': '[OUTPUT]\n'
+                  '    Name loki\n'
+                  '    Match kube.*\n'
+                  '    Host ' ~ _fluent_bit_loki_host ~ '\n'
+                  '    Port ' ~ fluent_bit_loki_port ~ '\n'
+                  '    Labels job=kubernetes, cluster=' ~ fluent_bit_cluster_name ~ '\n'
+                  "    Label_Keys $kubernetes['namespace_name'],$kubernetes['pod_name'],$kubernetes['container_name']\n"
+                  '    Line_Format json\n'
+                  ~ ('\n' ~ rke2_output if fluent_bit_collect_rke2_logs | bool else '')}} %}
+---
+# Installed by RKE2's helm-controller. The HelmChart lives in kube-system
+# (as in the RKE2 docs); the chart deploys into the target namespace.
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: {{ fluent_bit_release }}
+  namespace: kube-system
+spec:
+  repo: {{ fluent_bit_chart_repo }}
+  chart: fluent-bit
+  version: {{ fluent_bit_chart_version | to_json }}
+  targetNamespace: {{ fluent_bit_namespace }}
+  createNamespace: true
+  timeout: {{ (fluent_bit_wait_timeout | string ~ 's') | to_json }}
+  failurePolicy: abort
+  valuesContent: |-
+    {{ values | combine(fluent_bit_values_extra, recursive=true) | to_nice_yaml(indent=2) | indent(4) }}

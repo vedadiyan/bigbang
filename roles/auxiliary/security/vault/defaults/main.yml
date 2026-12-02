@@ -1,0 +1,45 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# single: one Vault server with integrated (Raft) storage.
+# cluster: one server per host (odd number, at least 3) forming a Raft
+#          cluster; one is active, the others are standbys.
+vault_mode: single
+vault_group: vault
+
+vault_image: docker.io/hashicorp/vault
+vault_version: "2.2.2"
+vault_container_name: vault
+
+vault_api_port: 8200
+vault_cluster_port: 8201
+
+# TLS for the API and the cluster port: PEM contents. Empty serves plain
+# HTTP (only for labs; tokens and secrets would cross the network unencrypted).
+vault_tls_cert: ""
+vault_tls_key: ""
+vault_tls_ca: ""                   # CA that signed vault_tls_cert, used by joining nodes
+
+vault_ui: true
+vault_log_level: info
+
+# Initialise Vault on the first run and unseal it.
+vault_init: true
+vault_key_shares: 5
+vault_key_threshold: 3
+# Where the generated unseal keys and root token are written on the
+# controller (mode 0600). Empty: ~/.bigbang/vault-init-<group>.json.
+vault_init_output_file: ""
+# Unseal keys to use (e.g. from ansible-vault). Empty: read the file above.
+vault_unseal_keys: []

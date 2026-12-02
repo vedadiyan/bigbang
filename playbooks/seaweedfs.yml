@@ -1,0 +1,35 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Deploys SeaweedFS onto the RKE2 cluster.
+# Runs once against the first RKE2 server (where /etc/rancher/rke2/rke2.yaml lives).
+# Requires the kubernetes.core collection on the controller and the `kubernetes`
+# Python package on the target.
+#
+# Components are applied in dependency order and each waits for readiness
+# (seaweed_fs_wait) before the next one starts. Drop the ones you don't need.
+- name: Install SeaweedFS
+  hosts: rke2_servers[0]
+  become: true
+  roles:
+    - rke2/components/seaweedfs/master
+    - rke2/components/seaweedfs/volume
+    - rke2/components/seaweedfs/filer
+    - rke2/components/seaweedfs/s3
+    - rke2/components/seaweedfs/webdav
+    - rke2/components/seaweedfs/mq-broker
+    - rke2/components/seaweedfs/mq-agent
+    - rke2/components/seaweedfs/admin
+    - rke2/components/seaweedfs/worker
+    - rke2/components/seaweedfs/mount

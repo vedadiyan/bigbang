@@ -1,0 +1,102 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+- name: Work out the Bytebase topology
+  ansible.builtin.set_fact:
+    _bytebase_address: "{{ auxiliary_address | default(database_address | default(ansible_host | default(inventory_hostname))) }}"
+    _bytebase_members: "{{ groups[bytebase_group][:1] if bytebase_mode == 'single' else groups[bytebase_group] }}"
+    _bytebase_dir: "{{ auxiliary_base_dir }}/bytebase"
+
+- name: Work out Bytebase placement
+  ansible.builtin.set_fact:
+    _bytebase_is_first: "{{ inventory_hostname == _bytebase_members[0] }}"
+    _bytebase_url: >-
+      {{ bytebase_external_url if bytebase_external_url | length > 0 else
+         'http://' ~ hostvars[_bytebase_members[0]]._bytebase_address ~ ':' ~ bytebase_port }}
+
+- name: Validate Bytebase settings
+  ansible.builtin.assert:
+    that:
+      - bytebase_mode in ['single', 'cluster']
+      - bytebase_mode != 'single' or groups[bytebase_group] | length == 1
+      - bytebase_mode != 'cluster' or groups[bytebase_group] | length >= 2
+      - bytebase_mode != 'cluster' or bytebase_db_host | length > 0
+      - bytebase_db_host | length == 0 or bytebase_db_password | length > 0
+    fail_msg: >-
+      bytebase_mode must be single (exactly one host in {{ bytebase_group }}) or cluster
+      (two or more hosts with an external PostgreSQL: set bytebase_db_host and
+      bytebase_db_password; HA mode does not work with the embedded database).
+    quiet: true
+
+- name: Open the Bytebase port
+  ansible.builtin.include_role:
+    name: auxiliary/common
+    tasks_from: firewall
+  vars:
+    auxiliary_ports: ["{{ bytebase_port }}"]
+
+- name: Create the Bytebase data directory
+  ansible.builtin.file:
+    path: "{{ _bytebase_dir }}/data"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Decide whether this replica runs
+  ansible.builtin.set_fact:
+    _bytebase_runs: >-
+      {{ bytebase_mode == 'single' or _bytebase_is_first | bool or bytebase_ha_license_confirmed | bool }}
+
+- name: Run Bytebase
+  containers.podman.podman_container:
+    name: "{{ bytebase_container_name }}"
+    image: "{{ bytebase_image }}:{{ bytebase_version }}"
+    state: started
+    restart_policy: always
+    network: host
+    init: true
+    # PG_URL is read from the environment, so the password is not in arguments.
+    env: >-
+      {{ {'PG_URL': 'postgresql://' ~ (bytebase_db_user | urlencode) ~ ':'
+                     ~ (bytebase_db_password | urlencode | replace('/', '%2F')) ~ '@'
+                     ~ bytebase_db_host ~ ':' ~ bytebase_db_port ~ '/' ~ bytebase_db_name}
+         if bytebase_db_host | length > 0 else {} }}
+    volume:
+      - "{{ _bytebase_dir }}/data:/var/opt/bytebase:Z,U"
+    command: >-
+      {{ ['--port', bytebase_port | string, '--data', '/var/opt/bytebase', '--external-url', _bytebase_url]
+         + (['--ha'] if bytebase_mode == 'cluster' else []) }}
+  when: _bytebase_runs | bool
+  no_log: true
+
+- name: Wait for Bytebase
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ bytebase_port }}/healthz"
+  register: _bytebase_health
+  until: _bytebase_health.status == 200
+  retries: 90
+  delay: 2
+  when: _bytebase_runs | bool
+
+- name: Explain the next step for the other replicas
+  ansible.builtin.debug:
+    msg: >-
+      Only the first Bytebase replica was started. Open {{ _bytebase_url }}, upload a
+      licence with HA enabled in its subscription settings, then set
+      bytebase_ha_license_confirmed: true and run the playbook again to start the others.
+  run_once: true
+  when:
+    - bytebase_mode == 'cluster'
+    - not bytebase_ha_license_confirmed | bool

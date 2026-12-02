@@ -1,5 +1,0 @@
-- name: Install Kubescape
-  ansible.builtin.shell: curl -s https://raw.githubusercontent.com/kubescape/kubescape/master/install.sh | /bin/bash
-  args:
-    executable: /bin/bash
-    

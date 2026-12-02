@@ -1,0 +1,53 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Topology facts and validation, included by main.yml (kept separate so it can
+# be tested on its own).
+
+# Every host records its own address first, so the others can look it up.
+- name: Work out the PostgreSQL topology
+  ansible.builtin.set_fact:
+    _postgres_address: "{{ database_address | default(ansible_host | default(inventory_hostname)) }}"
+    _postgres_members: "{{ groups[postgres_group][:1] if postgres_mode == 'single' else groups[postgres_group] }}"
+    _postgres_primary_host: "{{ postgres_primary if postgres_primary | length > 0 else groups[postgres_group][0] }}"
+    _postgres_major: "{{ postgres_version.split('.')[0] | int }}"
+
+- name: Work out PostgreSQL paths and addresses
+  ansible.builtin.set_fact:
+    _postgres_is_primary: "{{ inventory_hostname == _postgres_primary_host }}"
+    _postgres_standbys: "{{ _postgres_members | reject('equalto', _postgres_primary_host) | list }}"
+    _postgres_member_addresses: "{{ _postgres_members | map('extract', hostvars, '_postgres_address') | list }}"
+    _postgres_primary_address: "{{ hostvars[_postgres_primary_host]._postgres_address }}"
+    # The official image moved its volume and PGDATA in PostgreSQL 18.
+    _postgres_mount: "{{ '/var/lib/postgresql' if _postgres_major | int >= 18 else '/var/lib/postgresql/data' }}"
+    _postgres_pgdata: "{{ '/var/lib/postgresql/' ~ _postgres_major ~ '/docker' if _postgres_major | int >= 18 else '/var/lib/postgresql/data' }}"
+    _postgres_dir: "{{ databases_base_dir }}/postgres"
+    _postgres_slot: "{{ inventory_hostname | lower | regex_replace('[^a-z0-9_]', '_') }}"
+
+- name: Validate PostgreSQL settings
+  ansible.builtin.assert:
+    that:
+      - postgres_mode in ['single', 'cluster']
+      - postgres_mode != 'single' or groups[postgres_group] | length == 1
+      - postgres_mode != 'cluster' or groups[postgres_group] | length >= 2
+      - _postgres_primary_host in groups[postgres_group]
+      - postgres_superuser_password | length > 0
+      - postgres_mode != 'cluster' or postgres_replication_password | length > 0
+      - "'\n' not in postgres_superuser_password and '\n' not in postgres_replication_password"
+    fail_msg: >-
+      postgres_mode must be single (exactly one host in {{ postgres_group }}) or cluster
+      (two or more hosts); postgres_primary must be one of them; set
+      postgres_superuser_password and, for cluster mode, postgres_replication_password
+      (single line, ansible-vault recommended).
+    quiet: true

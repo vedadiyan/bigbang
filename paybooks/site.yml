@@ -1,6 +1,0 @@
-- name: Initialize web servers
-  hosts: web
-  become: true
-  roles:
-    - init
-    - quay

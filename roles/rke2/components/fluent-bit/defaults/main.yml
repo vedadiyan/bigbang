@@ -1,0 +1,40 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+fluent_bit_chart_version: "0.59.0"     # Fluent Bit 5.2.1
+fluent_bit_chart_repo: https://fluent.github.io/helm-charts
+fluent_bit_release: fluent-bit
+fluent_bit_namespace: logging
+fluent_bit_kubeconfig: /etc/rancher/rke2/rke2.yaml
+
+# Where logs go: the Loki push API. Empty host: the first host of
+# fluent_bit_loki_group (role auxiliary/observability/loki). For a Loki
+# cluster, point it at a load balancer or DNS name in front of all servers.
+fluent_bit_loki_group: loki
+fluent_bit_loki_host: ""
+fluent_bit_loki_port: 3100
+
+# Added to every log stream, to tell clusters apart in Loki.
+fluent_bit_cluster_name: rke2
+
+# Also ship the RKE2 service logs (rke2-server / rke2-agent) from journald.
+fluent_bit_collect_rke2_logs: true
+
+fluent_bit_resources:
+  requests: {cpu: 50m, memory: 64Mi}
+  limits: {memory: 256Mi}
+
+# Extra chart values, deep-merged over the generated ones.
+fluent_bit_values_extra: {}
+fluent_bit_wait_timeout: 600

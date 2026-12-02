@@ -1,0 +1,62 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Longhorn distributed block storage, installed by RKE2's helm-controller.
+# The namespace is fixed to longhorn-system (Longhorn's supported namespace).
+longhorn_chart_version: 1.13.0
+longhorn_chart_repo: https://charts.longhorn.io
+longhorn_kubeconfig: /etc/rancher/rke2/rke2.yaml
+
+# StorageClass "longhorn"
+longhorn_default_storage_class: true    # make it the cluster default
+# Copies of each volume, on different nodes. Must not exceed the number of
+# nodes that store data; the role checks this against the inventory.
+longhorn_replica_count: 3
+longhorn_reclaim_policy: Delete          # Delete | Retain
+longhorn_fs_type: ext4                   # ext4 | xfs
+
+# Where each node keeps replica data. Put it on a dedicated disk in production.
+longhorn_data_path: /var/lib/longhorn/
+# Percentage of each disk Longhorn keeps free; below it the disk stops
+# taking new replicas.
+longhorn_minimal_available_percentage: 25
+
+# Backup target, e.g. s3://bucket@region/ or nfs://server:/export. "" = none.
+longhorn_backup_target: ""
+longhorn_backup_target_secret: ""        # Secret in longhorn-system with S3 credentials
+
+# Longhorn UI through RKE2's Traefik. "" = no Ingress.
+# The UI has no login of its own and can delete volumes; only expose it
+# behind authentication or on a trusted network.
+longhorn_hostname: ""
+longhorn_ingress_class: traefik
+
+# --- Node prerequisites (tasks/prerequisites.yml, run on every RKE2 node) ---
+longhorn_packages:
+  - iscsi-initiator-utils   # iSCSI initiator for V1 volumes
+  - nfs-utils               # NFSv4 client for ReadWriteMany volumes
+  - cryptsetup              # LUKS2 encrypted volumes
+  - device-mapper
+longhorn_kernel_modules:
+  - iscsi_tcp
+  - dm_crypt
+# multipathd grabs Longhorn's iSCSI block devices unless they are blacklisted.
+# This blacklists all sd* devices for multipath: leave it off on hosts that
+# use multipath for their own SAN storage, and blacklist more narrowly by hand.
+longhorn_multipath_blacklist: false
+
+# Extra chart values, deep-merged over the generated ones.
+longhorn_values_extra: {}
+
+longhorn_wait_timeout: 900

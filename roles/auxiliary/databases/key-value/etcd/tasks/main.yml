@@ -1,0 +1,124 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+- name: Work out the topology and validate settings
+  ansible.builtin.include_tasks: facts.yml
+
+- name: Open etcd ports
+  ansible.builtin.include_role:
+    name: auxiliary/databases/common
+    tasks_from: firewall
+  vars:
+    databases_ports: ["{{ etcd_client_port }}", "{{ etcd_peer_port }}"]
+
+- name: Create etcd directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  loop:
+    - "{{ _etcd_dir }}"
+    - "{{ _etcd_dir }}/data"
+    - "{{ _etcd_dir }}/conf"
+
+- name: Check for existing etcd data
+  ansible.builtin.stat:
+    path: "{{ _etcd_dir }}/data/member"
+  register: _etcd_data
+
+- name: Work out which members exist
+  ansible.builtin.set_fact:
+    _etcd_existing: >-
+      {{ _etcd_members | select('in', ansible_play_hosts)
+         | map('extract', hostvars) | selectattr('_etcd_data.stat.exists')
+         | map(attribute='inventory_hostname') | list }}
+
+# A brand-new cluster bootstraps all members together. Once a cluster
+# exists, hosts without data join it one at a time (member add, then start).
+- name: Work out how this member starts
+  ansible.builtin.set_fact:
+    _etcd_bootstrap: "{{ _etcd_existing | length == 0 }}"
+    _etcd_joining: "{{ _etcd_existing | length > 0 and not _etcd_data.stat.exists }}"
+    _etcd_initial_cluster: >-
+      {{ _etcd_members | map('extract', hostvars)
+         | map(attribute='_etcd_name') | zip(_etcd_members | map('extract', hostvars, '_etcd_peer_url'))
+         | map('join', '=') | join(',') }}
+
+- name: Write the etcd configuration
+  ansible.builtin.template:
+    src: etcd.conf.yml.j2
+    dest: "{{ _etcd_dir }}/conf/etcd.conf.yml"
+    owner: root
+    group: root
+    mode: "0600"
+  notify: Restart etcd one member at a time
+  when: not _etcd_joining | bool
+
+- name: Run etcd
+  containers.podman.podman_container:
+    name: "{{ etcd_container_name }}"
+    image: "{{ etcd_image }}:{{ etcd_version }}"
+    state: started
+    restart_policy: always
+    network: host
+    volume:
+      - "{{ _etcd_dir }}/data:/var/lib/etcd:Z"
+      - "{{ _etcd_dir }}/conf:/etc/etcd:ro,Z"
+    command: ["/usr/local/bin/etcd", "--config-file", "/etc/etcd/etcd.conf.yml"]
+  when: not _etcd_joining | bool
+
+- name: Wait for etcd
+  ansible.builtin.command:
+    cmd: >-
+      podman exec {{ etcd_container_name }} /usr/local/bin/etcdctl
+      --endpoints http://127.0.0.1:{{ etcd_client_port }} endpoint health
+  register: _etcd_health
+  until: _etcd_health.rc == 0
+  retries: 60
+  delay: 2
+  changed_when: false
+  when: not _etcd_joining | bool
+
+- name: Add new members to the running cluster
+  ansible.builtin.include_tasks: join.yml
+  loop: >-
+    {{ _etcd_members | select('in', ansible_play_hosts) | map('extract', hostvars)
+       | selectattr('_etcd_joining') | map(attribute='inventory_hostname') | list }}
+  loop_control:
+    loop_var: _etcd_new_member
+  run_once: true
+
+- name: Read the member list
+  ansible.builtin.command:
+    cmd: >-
+      podman exec {{ etcd_container_name }} /usr/local/bin/etcdctl
+      --endpoints http://127.0.0.1:{{ etcd_client_port }} member list -w json
+  register: _etcd_member_list
+  changed_when: false
+  run_once: true
+
+- name: Check that every host is a started member
+  ansible.builtin.assert:
+    that:
+      - (_etcd_member_list.stdout | from_json).members | length == _etcd_members | length
+      - (_etcd_member_list.stdout | from_json).members
+        | map(attribute='name', default='') | select('equalto', '') | list | length == 0
+    fail_msg: >-
+      etcd reports {{ (_etcd_member_list.stdout | from_json).members | length }} member(s)
+      but {{ etcd_group }} has {{ _etcd_members | length }} host(s). Remove stale members
+      with etcdctl member remove (see README).
+    quiet: true
+  run_once: true

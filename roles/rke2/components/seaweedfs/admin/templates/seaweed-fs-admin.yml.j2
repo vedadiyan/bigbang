@@ -1,0 +1,128 @@
+{#
+  Copyright 2026 Pouya Vedadiyan. All rights reserved.
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+#}
+{% set grpc_port = seaweed_fs_admin_port | int + 10000 %}
+{% set master_addresses %}{% for i in range(seaweed_fs_master_replicas | int) %}{{ seaweed_fs_master_name }}-{{ i }}.{{ seaweed_fs_master_service_name }}.{{ seaweed_fs_namespace }}:{{ seaweed_fs_master_port }}{{ '' if loop.last else ',' }}{% endfor %}{% endset %}
+{% set storage_class = seaweed_fs_admin_storage_class or seaweed_fs_storage_class %}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ seaweed_fs_admin_service_name }}
+  labels:
+    app: {{ seaweed_fs_admin_name }}
+    app.kubernetes.io/component: admin
+    app.kubernetes.io/part-of: seaweedfs
+  annotations: {{ seaweed_fs_admin_service_annotations | to_json }}
+spec:
+  type: {{ seaweed_fs_admin_service_type }}
+  selector:
+    app: {{ seaweed_fs_admin_name }}
+  ports:
+    - name: http
+      port: {{ seaweed_fs_admin_port }}
+      targetPort: http
+    - name: grpc
+      port: {{ grpc_port }}
+      targetPort: grpc
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ seaweed_fs_admin_name }}
+  labels:
+    app: {{ seaweed_fs_admin_name }}
+    app.kubernetes.io/component: admin
+    app.kubernetes.io/part-of: seaweedfs
+spec:
+  serviceName: {{ seaweed_fs_admin_service_name }}
+  replicas: 1   # keeps its state in -dataDir; do not scale
+  selector:
+    matchLabels:
+      app: {{ seaweed_fs_admin_name }}
+  template:
+    metadata:
+      labels:
+        app: {{ seaweed_fs_admin_name }}
+        app.kubernetes.io/component: admin
+        app.kubernetes.io/part-of: seaweedfs
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: admin
+          image: {{ seaweed_fs_image }}:{{ seaweed_fs_version }}
+          imagePullPolicy: {{ seaweed_fs_image_pull_policy }}
+          env:
+            # read by `weed admin` itself, so the password never appears on the command line
+            - name: WEED_ADMIN_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ seaweed_fs_admin_name }}-credentials
+                  key: username
+            - name: WEED_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ seaweed_fs_admin_name }}-credentials
+                  key: password
+          args:
+            # not in the image entrypoint's case list, so -logtostderr must be passed explicitly
+            - -logtostderr=true
+            - admin
+            - -master={{ master_addresses }}
+            # explicit on purpose: without it the worker gRPC port stays on loopback
+            - -ip=0.0.0.0
+            - -port={{ seaweed_fs_admin_port }}
+            - -port.grpc={{ grpc_port }}
+            # don't also listen on the pre-4.x port 23646
+            - -port.legacy=0
+            - -dataDir=/data
+{% for arg in seaweed_fs_admin_extra_args %}
+            - {{ arg | to_json }}
+{% endfor %}
+          ports:
+            - name: http
+              containerPort: {{ seaweed_fs_admin_port }}
+            - name: grpc
+              containerPort: {{ grpc_port }}
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          livenessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources: {{ seaweed_fs_admin_resources | to_json }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+{% if storage_class %}
+        storageClassName: {{ storage_class }}
+{% endif %}
+        resources:
+          requests:
+            storage: {{ seaweed_fs_admin_volume_size }}

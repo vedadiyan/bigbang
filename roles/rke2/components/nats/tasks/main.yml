@@ -1,0 +1,79 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+- name: Validate NATS settings
+  ansible.builtin.assert:
+    that:
+      - nats_replicas | int >= 1
+      - nats_replicas | int % 2 == 1
+      - not (nats_auth_enabled | bool) or (nats_user | length > 0 and nats_password | length > 0)
+      - "'\n' not in nats_user and '\n' not in nats_password"
+    fail_msg: >-
+      nats_replicas must be 1 or an odd number (JetStream needs a majority),
+      and with nats_auth_enabled set nats_user and nats_password
+      (single line, ansible-vault recommended).
+    quiet: true
+
+- name: Create NATS namespace
+  kubernetes.core.k8s:
+    kubeconfig: "{{ nats_kubeconfig }}"
+    state: present
+    api_version: v1
+    kind: Namespace
+    name: "{{ nats_namespace }}"
+
+- name: Apply NATS credentials secret
+  kubernetes.core.k8s:
+    kubeconfig: "{{ nats_kubeconfig }}"
+    namespace: "{{ nats_namespace }}"
+    state: present
+    apply: true
+    template: nats-secret.yml.j2
+  register: nats_secret_result
+  when: nats_auth_enabled | bool
+  no_log: true
+
+# A nats.conf change rolls the servers by itself (checksum annotation).
+- name: Apply NATS
+  kubernetes.core.k8s:
+    kubeconfig: "{{ nats_kubeconfig }}"
+    namespace: "{{ nats_namespace }}"
+    state: present
+    apply: true
+    template: nats.yml.j2
+    wait: "{{ nats_wait }}"
+    wait_timeout: "{{ nats_wait_timeout }}"
+  register: nats_result
+
+# Credentials are read from the environment at startup. If only the secret
+# changed, the servers were not rolled above, so roll them here.
+- name: Restart NATS to load changed credentials
+  kubernetes.core.k8s:
+    kubeconfig: "{{ nats_kubeconfig }}"
+    namespace: "{{ nats_namespace }}"
+    state: patched
+    api_version: apps/v1
+    kind: StatefulSet
+    name: "{{ nats_name }}"
+    definition:
+      spec:
+        template:
+          metadata:
+            annotations:
+              kubectl.kubernetes.io/restartedAt: "{{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}"
+    wait: "{{ nats_wait }}"
+    wait_timeout: "{{ nats_wait_timeout }}"
+  when:
+    - nats_secret_result is changed
+    - nats_result is not changed

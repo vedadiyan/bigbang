@@ -1,0 +1,43 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+- name: Work out the Vault topology
+  ansible.builtin.set_fact:
+    _vault_address: "{{ auxiliary_address | default(database_address | default(ansible_host | default(inventory_hostname))) }}"
+    _vault_members: "{{ groups[vault_group][:1] if vault_mode == 'single' else groups[vault_group] }}"
+    _vault_dir: "{{ auxiliary_base_dir }}/vault"
+    _vault_node_id: "{{ inventory_hostname | regex_replace('[^A-Za-z0-9_-]', '-') }}"
+    _vault_tls: "{{ vault_tls_cert | length > 0 }}"
+    _vault_init_file: >-
+      {{ vault_init_output_file if vault_init_output_file | length > 0
+         else lookup('ansible.builtin.env', 'HOME') ~ '/.bigbang/vault-init-' ~ vault_group ~ '.json' }}
+
+- name: Work out Vault URLs
+  ansible.builtin.set_fact:
+    _vault_scheme: "{{ 'https' if _vault_tls | bool else 'http' }}"
+    _vault_host: "{{ '[' ~ _vault_address ~ ']' if ':' in _vault_address else _vault_address }}"
+
+- name: Validate Vault settings
+  ansible.builtin.assert:
+    that:
+      - vault_mode in ['single', 'cluster']
+      - vault_mode != 'single' or groups[vault_group] | length == 1
+      - vault_mode != 'cluster' or (groups[vault_group] | length >= 3 and groups[vault_group] | length is odd)
+      - (vault_tls_cert | length > 0) == (vault_tls_key | length > 0)
+      - vault_key_threshold | int >= 1 and vault_key_threshold | int <= vault_key_shares | int
+    fail_msg: >-
+      vault_mode must be single (exactly one host in {{ vault_group }}) or cluster (an odd
+      number of hosts, at least 3, so Raft keeps a majority). Set both vault_tls_cert and
+      vault_tls_key, or neither; vault_key_threshold must be between 1 and vault_key_shares.
+    quiet: true

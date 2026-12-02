@@ -1,0 +1,48 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# single: InfluxDB 3 Core (open source) on one host.
+# cluster: InfluxDB 3 Enterprise on every host, sharing one S3 bucket.
+#          Requires an Enterprise licence (influxdb_license_file_content).
+influxdb_mode: single
+influxdb_group: influxdb
+
+influxdb_image: docker.io/library/influxdb
+influxdb_version: "3.12.3"         # image tag is <version>-core or <version>-enterprise
+influxdb_container_name: influxdb
+influxdb_port: 8181
+
+# Admin token created on first start: "apiv3_" followed by random data,
+# e.g. "apiv3_$(openssl rand -base64 32 | tr -d '=+/')".
+influxdb_admin_token: ""
+
+# Enterprise licence file contents (from InfluxData). Required in cluster mode.
+influxdb_license_file_content: ""
+# Shared by all nodes of one Enterprise cluster; must differ from node IDs.
+influxdb_cluster_id: bigbang-influxdb
+
+# Where data is stored: "file" (local disk; single mode only) or "s3".
+influxdb_object_store: file
+influxdb_s3_bucket: ""
+influxdb_s3_endpoint: ""            # e.g. http://seaweedfs-s3.example.com:8333; empty = AWS
+influxdb_s3_region: us-east-1
+influxdb_s3_allow_http: false
+influxdb_s3_access_key: ""
+influxdb_s3_secret_key: ""
+
+# Cluster mode: host that also runs the compactor (only one per cluster).
+# Empty means the first host. Every node runs ingest and query.
+influxdb_compactor_host: ""
+
+influxdb_extra_args: []

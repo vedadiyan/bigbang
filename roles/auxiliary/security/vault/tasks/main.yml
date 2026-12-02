@@ -1,0 +1,193 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+- name: Work out the topology and validate settings
+  ansible.builtin.include_tasks: facts.yml
+
+- name: Open Vault ports
+  ansible.builtin.include_role:
+    name: auxiliary/common
+    tasks_from: firewall
+  vars:
+    auxiliary_ports: ["{{ vault_api_port }}", "{{ vault_cluster_port }}"]
+
+- name: Pull the Vault image
+  containers.podman.podman_image:
+    name: "{{ vault_image }}:{{ vault_version }}"
+
+# The image runs as the vault user (since 2.0.2); ask the image for its uid.
+- name: Find the vault user's uid in the image
+  ansible.builtin.command:
+    cmd: podman run --rm --entrypoint /usr/bin/id {{ vault_image }}:{{ vault_version }} -u vault
+  register: _vault_uid_cmd
+  changed_when: false
+
+- name: Create Vault directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ _vault_uid_cmd.stdout | trim }}"
+    group: "{{ _vault_uid_cmd.stdout | trim }}"
+    mode: "0700"
+  loop:
+    - "{{ _vault_dir }}"
+    - "{{ _vault_dir }}/data"
+    - "{{ _vault_dir }}/config"
+    - "{{ _vault_dir }}/config/tls"
+
+- name: Write the TLS files
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ _vault_dir }}/config/tls/{{ item.name }}"
+    owner: "{{ _vault_uid_cmd.stdout | trim }}"
+    group: "{{ _vault_uid_cmd.stdout | trim }}"
+    mode: "0600"
+  loop:
+    - {name: cert.pem, content: "{{ vault_tls_cert }}"}
+    - {name: key.pem, content: "{{ vault_tls_key }}"}
+    - {name: ca.pem, content: "{{ vault_tls_ca }}"}
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.content | length > 0
+  register: _vault_tls_files
+  no_log: true
+
+- name: Write vault.hcl
+  ansible.builtin.template:
+    src: vault.hcl.j2
+    dest: "{{ _vault_dir }}/config/vault.hcl"
+    owner: "{{ _vault_uid_cmd.stdout | trim }}"
+    group: "{{ _vault_uid_cmd.stdout | trim }}"
+    mode: "0600"
+  register: _vault_config
+
+- name: Run Vault
+  containers.podman.podman_container:
+    name: "{{ vault_container_name }}"
+    image: "{{ vault_image }}:{{ vault_version }}"
+    state: started
+    restart_policy: always
+    network: host
+    volume:
+      - "{{ _vault_dir }}/data:/vault/data:Z"
+      - "{{ _vault_dir }}/config:/vault/config:ro,Z"
+    command: ["vault", "server", "-config=/vault/config/vault.hcl"]
+  register: _vault_container
+
+# A restarted server comes back sealed; it is unsealed again below.
+- name: Restart Vault to load the changed configuration  # noqa: no-handler
+  ansible.builtin.command:
+    cmd: podman restart {{ vault_container_name }}
+  changed_when: true
+  throttle: 1
+  when:
+    - _vault_config is changed or _vault_tls_files is changed
+    - _vault_container is not changed
+
+- name: Wait for the Vault API
+  ansible.builtin.uri:
+    url: "{{ _vault_scheme }}://127.0.0.1:{{ vault_api_port }}/v1/sys/health?uninitcode=200&sealedcode=200&standbycode=200&perfstandbyok=true"
+    validate_certs: false        # loopback; the certificate names the host
+  register: _vault_up
+  until: _vault_up.status == 200
+  retries: 60
+  delay: 2
+
+- name: Check whether Vault is initialised
+  ansible.builtin.uri:
+    url: "{{ _vault_scheme }}://127.0.0.1:{{ vault_api_port }}/v1/sys/init"
+    validate_certs: false
+  register: _vault_init_state
+  run_once: true
+  delegate_to: "{{ _vault_members[0] }}"
+
+- name: Initialise Vault
+  ansible.builtin.uri:
+    url: "{{ _vault_scheme }}://127.0.0.1:{{ vault_api_port }}/v1/sys/init"
+    method: PUT
+    body_format: json
+    body: "{{ {'secret_shares': vault_key_shares | int, 'secret_threshold': vault_key_threshold | int} }}"
+    validate_certs: false
+  register: _vault_init_result
+  run_once: true
+  delegate_to: "{{ _vault_members[0] }}"
+  when:
+    - vault_init | bool
+    - not _vault_init_state.json.initialized
+  no_log: true
+
+- name: Save the unseal keys and root token on the controller
+  when: _vault_init_result is not skipped
+  run_once: true
+  delegate_to: localhost
+  become: false
+  block:
+    - name: Create the directory for the init file
+      ansible.builtin.file:
+        path: "{{ _vault_init_file | dirname }}"
+        state: directory
+        mode: "0700"
+
+    - name: Write the init file
+      ansible.builtin.copy:
+        content: "{{ _vault_init_result.json | to_nice_json }}\n"
+        dest: "{{ _vault_init_file }}"
+        mode: "0600"
+      no_log: true
+
+    - name: Point to the init file
+      ansible.builtin.debug:
+        msg: >-
+          Vault was initialised. Its unseal keys and root token are in {{ _vault_init_file }}
+          on this machine. Move them somewhere safe (e.g. split the keys between people,
+          or into ansible-vault as vault_unseal_keys) and delete the file.
+
+- name: Collect the unseal keys
+  ansible.builtin.set_fact:
+    _vault_keys: >-
+      {{ vault_unseal_keys if vault_unseal_keys | length > 0 else
+         (_vault_init_result.json.keys_base64 if _vault_init_result is not skipped else
+          ((lookup('ansible.builtin.file', _vault_init_file, errors='ignore') | default('', true) or '{}')
+           | from_json).keys_base64 | default([])) }}
+  run_once: true
+  no_log: true
+
+# First host first (it becomes the Raft leader), then the others, which
+# join it through retry_join once unsealed.
+- name: Unseal Vault
+  ansible.builtin.include_tasks: unseal.yml
+  loop: "{{ _vault_members }}"
+  loop_control:
+    loop_var: _vault_unseal_host
+  when: _vault_keys | length > 0
+
+- name: Report a sealed Vault that has no keys here
+  ansible.builtin.debug:
+    msg: >-
+      Vault is initialised but this run has no unseal keys (vault_unseal_keys is empty and
+      {{ _vault_init_file }} does not exist). Unseal each server with
+      'vault operator unseal' (see README).
+  run_once: true
+  when: _vault_keys | length == 0
+
+- name: Wait until every server is active or a standby
+  ansible.builtin.uri:
+    url: "{{ _vault_scheme }}://127.0.0.1:{{ vault_api_port }}/v1/sys/health"
+    validate_certs: false
+    status_code: [200, 429]
+  register: _vault_health
+  until: _vault_health.status in [200, 429]
+  retries: 60
+  delay: 2
+  when: _vault_keys | length > 0

@@ -1,0 +1,99 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+- name: Validate Feldera settings
+  ansible.builtin.assert:
+    that:
+      - feldera_mode in ['single', 'cluster']
+      - feldera_db_host | length > 0
+      - feldera_db_password | length > 0
+      - feldera_auth_provider in ['none', 'generic-oidc']
+      - feldera_auth_provider == 'none' or (feldera_auth_issuer | length > 0 and feldera_auth_client_id | length > 0)
+      - feldera_mode != 'cluster' or (feldera_enterprise_account_id | length > 0 and feldera_enterprise_license_key | length > 0)
+    fail_msg: >-
+      Set feldera_db_host and feldera_db_password (PostgreSQL outside the cluster). With
+      generic-oidc, set feldera_auth_issuer and feldera_auth_client_id. Cluster mode is
+      Feldera Enterprise: set feldera_enterprise_account_id and feldera_enterprise_license_key;
+      the open-source edition runs as a single pod.
+    quiet: true
+
+- name: Build the database URL
+  ansible.builtin.set_fact:
+    _feldera_db_url: >-
+      postgres://{{ feldera_db_user | urlencode }}:{{ feldera_db_password | urlencode | replace('/', '%2F') }}@{{
+      feldera_db_host }}:{{ feldera_db_port }}/{{ feldera_db_name }}
+  no_log: true
+
+- name: Create the Feldera namespace
+  kubernetes.core.k8s:
+    kubeconfig: "{{ feldera_kubeconfig }}"
+    state: present
+    api_version: v1
+    kind: Namespace
+    name: "{{ feldera_namespace }}"
+
+- name: Apply the Feldera secrets
+  kubernetes.core.k8s:
+    kubeconfig: "{{ feldera_kubeconfig }}"
+    state: present
+    apply: true
+    template: feldera-secrets.yml.j2
+  no_log: true
+
+- name: Apply Feldera (open source)
+  kubernetes.core.k8s:
+    kubeconfig: "{{ feldera_kubeconfig }}"
+    state: present
+    apply: true
+    template: feldera.yml.j2
+  when: feldera_mode == 'single'
+
+- name: Wait for the pipeline manager
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ feldera_kubeconfig }}"
+    kind: StatefulSet
+    namespace: "{{ feldera_namespace }}"
+    name: feldera
+  register: _feldera_sts
+  until: >-
+    _feldera_sts.resources | length > 0
+    and (_feldera_sts.resources[0].status.readyReplicas | default(0)) == 1
+    and (_feldera_sts.resources[0].status.updatedReplicas | default(0)) == 1
+  retries: "{{ (feldera_wait_timeout | int / 10) | int }}"
+  delay: 10
+  when: feldera_mode == 'single'
+
+- name: Apply the Feldera Enterprise HelmChart
+  kubernetes.core.k8s:
+    kubeconfig: "{{ feldera_kubeconfig }}"
+    state: present
+    apply: true
+    template: feldera-enterprise-helmchart.yml.j2
+  when: feldera_mode == 'cluster'
+
+- name: Wait for Feldera Enterprise
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ feldera_kubeconfig }}"
+    kind: Deployment
+    namespace: "{{ feldera_namespace }}"
+    wait: true
+    wait_condition:
+      type: Available
+      status: "True"
+    wait_timeout: 60
+  register: _feldera_deployments
+  until: _feldera_deployments.resources | length > 0
+  retries: "{{ (feldera_wait_timeout | int / 60) | int }}"
+  delay: 10
+  when: feldera_mode == 'cluster'

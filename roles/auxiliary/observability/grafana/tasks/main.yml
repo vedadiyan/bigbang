@@ -1,0 +1,123 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+- name: Work out the Grafana topology
+  ansible.builtin.set_fact:
+    _grafana_address: "{{ auxiliary_address | default(database_address | default(ansible_host | default(inventory_hostname))) }}"
+    _grafana_members: "{{ groups[grafana_group][:1] if grafana_mode == 'single' else groups[grafana_group] }}"
+    _grafana_dir: "{{ auxiliary_base_dir }}/grafana"
+
+- name: Validate Grafana settings
+  ansible.builtin.assert:
+    that:
+      - grafana_mode in ['single', 'cluster']
+      - grafana_mode != 'single' or groups[grafana_group] | length == 1
+      - grafana_mode != 'cluster' or groups[grafana_group] | length >= 2
+      - grafana_mode != 'cluster' or grafana_db_host | length > 0
+      - grafana_db_host | length == 0 or grafana_db_password | length > 0
+      - grafana_admin_password | length > 0
+      - grafana_secret_key | length >= 16
+    fail_msg: >-
+      grafana_mode must be single (exactly one host in {{ grafana_group }}) or cluster (two
+      or more hosts sharing a PostgreSQL database: set grafana_db_host and
+      grafana_db_password). Set grafana_admin_password and grafana_secret_key (16+
+      characters, the same on every server).
+    quiet: true
+
+- name: Open Grafana ports
+  ansible.builtin.include_role:
+    name: auxiliary/common
+    tasks_from: firewall
+  vars:
+    auxiliary_ports: >-
+      {{ [grafana_port]
+         + ([grafana_alerting_ha_port, (grafana_alerting_ha_port | string) ~ '/udp'] if grafana_mode == 'cluster' else []) }}
+
+- name: Create Grafana directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "472"                     # grafana user in the image
+    group: "0"
+    mode: "0750"
+  loop:
+    - "{{ _grafana_dir }}"
+    - "{{ _grafana_dir }}/data"
+    - "{{ _grafana_dir }}/provisioning"
+    - "{{ _grafana_dir }}/provisioning/datasources"
+
+- name: Write the data source provisioning file
+  ansible.builtin.template:
+    src: datasources.yaml.j2
+    dest: "{{ _grafana_dir }}/provisioning/datasources/bigbang.yaml"
+    owner: "472"
+    group: "0"
+    mode: "0640"
+  register: _grafana_datasources_file
+
+- name: Work out the Grafana environment
+  ansible.builtin.set_fact:
+    _grafana_env: >-
+      {{ {'GF_SECURITY_ADMIN_USER': grafana_admin_user,
+          'GF_SECURITY_ADMIN_PASSWORD': grafana_admin_password,
+          'GF_SECURITY_SECRET_KEY': grafana_secret_key,
+          'GF_SERVER_HTTP_PORT': grafana_port | string,
+          'GF_SERVER_ROOT_URL': grafana_root_url if grafana_root_url | length > 0
+                                else 'http://' ~ _grafana_address ~ ':' ~ grafana_port ~ '/',
+          'GF_ANALYTICS_REPORTING_ENABLED': 'false',
+          'GF_ANALYTICS_CHECK_FOR_UPDATES': 'false',
+          'GF_PLUGINS_PREINSTALL': grafana_plugins | join(',')}
+         | combine({'GF_DATABASE_TYPE': 'postgres',
+                    'GF_DATABASE_HOST': grafana_db_host ~ ':' ~ grafana_db_port,
+                    'GF_DATABASE_NAME': grafana_db_name,
+                    'GF_DATABASE_USER': grafana_db_user,
+                    'GF_DATABASE_PASSWORD': grafana_db_password,
+                    'GF_DATABASE_SSL_MODE': grafana_db_ssl_mode} if grafana_db_host | length > 0 else {})
+         | combine({'GF_UNIFIED_ALERTING_HA_LISTEN_ADDRESS': '0.0.0.0:' ~ grafana_alerting_ha_port,
+                    'GF_UNIFIED_ALERTING_HA_ADVERTISE_ADDRESS': _grafana_address ~ ':' ~ grafana_alerting_ha_port,
+                    'GF_UNIFIED_ALERTING_HA_PEERS': _grafana_members | map('extract', hostvars, '_grafana_address')
+                                                    | map('regex_replace', '$', ':' ~ grafana_alerting_ha_port) | join(',')}
+                   if grafana_mode == 'cluster' else {})
+         | combine(grafana_env) }}
+  no_log: true
+
+- name: Run Grafana
+  containers.podman.podman_container:
+    name: "{{ grafana_container_name }}"
+    image: "{{ grafana_image }}:{{ grafana_version }}"
+    state: started
+    restart_policy: always
+    network: host
+    env: "{{ _grafana_env }}"
+    volume:
+      - "{{ _grafana_dir }}/data:/var/lib/grafana:Z"
+      - "{{ _grafana_dir }}/provisioning/datasources:/etc/grafana/provisioning/datasources:ro,Z"
+  register: _grafana_container
+  no_log: true
+
+- name: Restart Grafana to load changed data sources  # noqa: no-handler
+  ansible.builtin.command:
+    cmd: podman restart {{ grafana_container_name }}
+  changed_when: true
+  when:
+    - _grafana_datasources_file is changed
+    - _grafana_container is not changed
+
+- name: Wait for Grafana
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ grafana_port }}/api/health"
+  register: _grafana_health
+  until: _grafana_health.status == 200
+  retries: 90
+  delay: 2

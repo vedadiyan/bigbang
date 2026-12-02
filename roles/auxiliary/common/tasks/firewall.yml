@@ -1,0 +1,54 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Inputs:
+#   auxiliary_ports              list of ports: 8080 (TCP) or "7946/udp"
+#   auxiliary_firewall_sources   networks allowed to connect; empty = everyone
+- name: Gather service facts
+  ansible.builtin.service_facts:
+  when: auxiliary_manage_firewall | bool
+
+- name: Work out the firewall rules
+  ansible.builtin.set_fact:
+    _aux_fw_ports: >-
+      {{ auxiliary_ports | map('string')
+         | map('regex_replace', '^([0-9]+(-[0-9]+)?)$', '\1/tcp') | list }}
+    _aux_fw_active: >-
+      {{ auxiliary_manage_firewall | bool
+         and (ansible_facts.services['firewalld.service'].state | default('')) == 'running' }}
+
+- name: Open ports to every source
+  ansible.posix.firewalld:
+    port: "{{ item }}"
+    permanent: true
+    immediate: true
+    state: enabled
+  loop: "{{ _aux_fw_ports }}"
+  when:
+    - _aux_fw_active | bool
+    - auxiliary_firewall_sources | length == 0
+
+- name: Open ports to the allowed networks only
+  ansible.posix.firewalld:
+    rich_rule: >-
+      rule family="{{ 'ipv6' if ':' in item.1 else 'ipv4' }}"
+      source address="{{ item.1 }}"
+      port port="{{ item.0.split('/')[0] }}" protocol="{{ item.0.split('/')[1] }}" accept
+    permanent: true
+    immediate: true
+    state: enabled
+  loop: "{{ _aux_fw_ports | product(auxiliary_firewall_sources) | list }}"
+  when:
+    - _aux_fw_active | bool
+    - auxiliary_firewall_sources | length > 0

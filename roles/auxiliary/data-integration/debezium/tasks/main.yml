@@ -1,0 +1,134 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+- name: Work out the Debezium topology
+  ansible.builtin.set_fact:
+    _debezium_members: "{{ groups[debezium_group][:1] if debezium_mode == 'single' else groups[debezium_group] }}"
+    _debezium_dir: "{{ auxiliary_base_dir }}/debezium"
+
+- name: Validate Debezium settings
+  ansible.builtin.assert:
+    that:
+      - debezium_mode in ['single', 'cluster']
+      - debezium_mode != 'single' or groups[debezium_group] | length == 1
+      - debezium_mode != 'cluster' or groups[debezium_group] | length >= 2
+      - debezium_pipelines | length > 0
+      - debezium_pipelines | map(attribute='name') | unique | list | length == debezium_pipelines | length
+      - debezium_pipelines | map(attribute='name') | reject('match', '^[a-z0-9][a-z0-9-]*$') | list | length == 0
+      - debezium_pipelines | selectattr('host', 'defined') | map(attribute='host') | reject('in', _debezium_members) | list | length == 0
+    fail_msg: >-
+      debezium_mode must be single (exactly one host in {{ debezium_group }}) or cluster (two
+      or more hosts). Define debezium_pipelines with unique lowercase names (letters, digits,
+      '-'); a pipeline's host must be in {{ debezium_group }}.
+    quiet: true
+
+# Pipelines without a host go round-robin over the members.
+- name: Work out which pipelines run here
+  ansible.builtin.set_fact:
+    _debezium_here: >-
+      {%- set ns = namespace(items=[]) -%}
+      {%- for p in debezium_pipelines -%}
+      {%- set host = p.host | default(_debezium_members[loop.index0 % (_debezium_members | length)]) -%}
+      {%- if host == inventory_hostname -%}
+      {%- set ns.items = ns.items + [p | combine({'port': debezium_http_port_base | int + ns.items | length})] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ ns.items }}
+
+- name: Pull the Debezium Server image
+  containers.podman.podman_image:
+    name: "{{ debezium_image }}:{{ debezium_version }}"
+
+- name: Find the image's user id
+  ansible.builtin.command:
+    cmd: podman run --rm --entrypoint /usr/bin/id {{ debezium_image }}:{{ debezium_version }} -u
+  register: _debezium_uid_cmd
+  changed_when: false
+
+- name: Create pipeline directories
+  ansible.builtin.file:
+    path: "{{ _debezium_dir }}/{{ item }}"
+    state: directory
+    owner: "{{ _debezium_uid_cmd.stdout | trim }}"
+    group: "0"
+    mode: "0700"
+  loop: "{{ _debezium_here | map(attribute='name') | product(['', '/config', '/data']) | map('join', '') | list }}"
+
+- name: Write each pipeline's application.properties
+  ansible.builtin.template:
+    src: application.properties.j2
+    dest: "{{ _debezium_dir }}/{{ item.name }}/config/application.properties"
+    owner: "{{ _debezium_uid_cmd.stdout | trim }}"
+    group: "0"
+    mode: "0600"
+  loop: "{{ _debezium_here }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: _debezium_conf
+  no_log: true
+
+- name: Run each pipeline
+  containers.podman.podman_container:
+    name: "debezium-{{ item.name }}"
+    image: "{{ debezium_image }}:{{ debezium_version }}"
+    state: started
+    restart_policy: always
+    network: host
+    label:
+      bigbang.debezium.pipeline: "{{ item.name }}"
+    env: "{{ {'JAVA_OPTS': debezium_java_opts} if debezium_java_opts | length > 0 else {} }}"
+    volume:
+      - "{{ _debezium_dir }}/{{ item.name }}/config:/debezium/config:ro,Z"
+      - "{{ _debezium_dir }}/{{ item.name }}/data:/debezium/data:Z"
+  loop: "{{ _debezium_here }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: _debezium_containers
+
+- name: Restart pipelines whose configuration changed  # noqa: no-handler
+  ansible.builtin.command:
+    cmd: podman restart debezium-{{ item.0.item.name }}
+  loop: "{{ _debezium_conf.results | zip(_debezium_containers.results) | list }}"
+  loop_control:
+    label: "{{ item.0.item.name }}"
+  changed_when: true
+  when:
+    - item.0 is changed
+    - item.1 is not changed
+
+- name: Wait for each pipeline to be ready
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ item.port }}/q/health/ready"
+  register: _debezium_ready
+  until: _debezium_ready.status == 200
+  retries: 90
+  delay: 2
+  loop: "{{ _debezium_here }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+# Pipelines removed from the list, or moved to another host
+- name: List pipeline containers on this host
+  ansible.builtin.command:
+    cmd: podman ps -a --filter label=bigbang.debezium.pipeline --format '{{ '{{' }} .Names {{ '}}' }}'
+  register: _debezium_existing
+  changed_when: false
+
+- name: Remove pipelines that no longer run here
+  containers.podman.podman_container:
+    name: "{{ item }}"
+    state: absent
+  loop: >-
+    {{ _debezium_existing.stdout_lines
+       | reject('in', _debezium_here | map(attribute='name') | map('regex_replace', '^', 'debezium-') | list) | list }}

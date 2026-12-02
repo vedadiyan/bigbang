@@ -1,0 +1,55 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# single: one Grafana server; its database is SQLite on local disk unless
+#         grafana_db_host is set.
+# cluster: one Grafana server per host sharing a PostgreSQL database
+#          (required), with alerting deduplicated across servers. Put a
+#          load balancer in front of them.
+grafana_mode: single
+grafana_group: grafana
+
+grafana_image: docker.io/grafana/grafana
+grafana_version: "13.3.2"
+grafana_container_name: grafana
+grafana_port: 3000
+grafana_alerting_ha_port: 9094     # cluster mode: alert state gossip between servers
+
+grafana_admin_user: admin
+grafana_admin_password: ""         # applied when the database is created
+# Encrypts data source passwords in the database. Must be the same on every
+# server and must not change once set.
+grafana_secret_key: ""
+# Public URL, e.g. https://grafana.example.com/. Empty: http://<host>:<port>/
+grafana_root_url: ""
+
+# PostgreSQL database (e.g. the off-cluster auxiliary/databases/relational/postgres).
+grafana_db_host: ""
+grafana_db_port: 5432
+grafana_db_name: grafana
+grafana_db_user: grafana
+grafana_db_password: ""
+grafana_db_ssl_mode: disable
+
+# Add a Loki data source pointing at the hosts of grafana_loki_group.
+grafana_loki_datasource: true
+grafana_loki_group: loki
+# More data sources, in Grafana's provisioning format.
+grafana_datasources: []
+
+# Plugins installed at start, e.g. ["grafana-clock-panel"].
+grafana_plugins: []
+
+# More settings as environment variables, e.g. {GF_AUTH_ANONYMOUS_ENABLED: "false"}.
+grafana_env: {}

@@ -1,0 +1,186 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Runs on every host in dgraph_group. Tasks run host by host in lockstep:
+# the Zeros (first dgraph_zero_count hosts) are up before the Alphas start, and the admin password is set
+# once the Alphas are healthy.
+
+- name: Work out the topology and validate settings
+  ansible.builtin.include_tasks: facts.yml
+
+- name: Open Dgraph ports
+  ansible.builtin.include_role:
+    name: auxiliary/databases/common
+    tasks_from: firewall
+  vars:
+    databases_ports: >-
+      {{ ([_dgraph_zero_grpc] if _dgraph_runs_zero | bool else [])
+         + [_dgraph_alpha_internal, _dgraph_alpha_http, _dgraph_alpha_grpc] }}
+
+- name: Create Dgraph directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  loop:
+    - "{{ _dgraph_dir }}"
+    - "{{ _dgraph_dir }}/alpha"
+    - "{{ _dgraph_dir }}/acl"
+
+- name: Write the ACL secret
+  ansible.builtin.copy:
+    dest: "{{ _dgraph_dir }}/acl/hmac_secret"
+    content: "{{ dgraph_acl_secret }}"
+    owner: root
+    group: root
+    mode: "0400"
+  register: _dgraph_acl_file
+  no_log: true
+
+# --- Zero --------------------------------------------------------------------------
+
+- name: Create the Dgraph Zero directory
+  ansible.builtin.file:
+    path: "{{ _dgraph_dir }}/zero"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  when: _dgraph_runs_zero | bool
+
+- name: Run Dgraph Zero
+  containers.podman.podman_container:
+    name: dgraph-zero
+    image: "{{ dgraph_image }}:{{ dgraph_version }}"
+    state: started
+    restart_policy: always
+    network: host
+    volume:
+      - "{{ _dgraph_dir }}/zero:/data:Z"
+    command: >-
+      {{ ['dgraph', 'zero',
+          '--my', _dgraph_address ~ ':' ~ _dgraph_zero_grpc,
+          '--raft', 'idx=' ~ _dgraph_raft_idx,
+          '--replicas', _dgraph_replicas | string,
+          '--port_offset', dgraph_port_offset | string,
+          '--wal', '/data/zw',
+          '--telemetry', 'reports=false; sentry=false;']
+         + ([] if _dgraph_is_first | bool else ['--peer', _dgraph_zero_addresses[0]])
+         + dgraph_zero_extra_args }}
+  when: _dgraph_runs_zero | bool
+
+- name: Wait for Dgraph Zero
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ _dgraph_zero_http }}/health"
+  register: _dgraph_zero_health
+  until: _dgraph_zero_health.status == 200
+  retries: 60
+  delay: 5
+  when: _dgraph_runs_zero | bool
+
+# --- Alpha -------------------------------------------------------------------------
+
+# Security and ACL settings go in through the environment (DGRAPH_ALPHA_*), so
+# they don't show on the command line.
+- name: Run Dgraph Alpha
+  containers.podman.podman_container:
+    name: dgraph-alpha
+    image: "{{ dgraph_image }}:{{ dgraph_version }}"
+    state: started
+    restart_policy: always
+    network: host
+    env: >-
+      {{ {'DGRAPH_ALPHA_ACL': 'secret-file=/dgraph/acl/hmac_secret'}
+         | combine({'DGRAPH_ALPHA_SECURITY': 'whitelist=' ~ dgraph_admin_whitelist} if dgraph_admin_whitelist | length > 0 else {}) }}
+    volume:
+      - "{{ _dgraph_dir }}/alpha:/data:Z"
+      - "{{ _dgraph_dir }}/acl:/dgraph/acl:ro,Z"
+    command: >-
+      {{ ['dgraph', 'alpha',
+          '--my', _dgraph_address ~ ':' ~ _dgraph_alpha_internal,
+          '--zero', _dgraph_zero_addresses | join(','),
+          '--port_offset', dgraph_port_offset | string,
+          '--postings', '/data/p',
+          '--wal', '/data/w',
+          '--tmp', '/data/t',
+          '--telemetry', 'reports=false; sentry=false;']
+         + dgraph_alpha_extra_args }}
+  register: _dgraph_alpha_container
+
+- name: Restart Dgraph Alpha to load a changed ACL secret  # noqa: no-handler
+  ansible.builtin.command:
+    cmd: podman restart dgraph-alpha
+  changed_when: true
+  when:
+    - _dgraph_acl_file is changed
+    - _dgraph_alpha_container is not changed
+
+- name: Wait for Dgraph Alpha
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ _dgraph_alpha_http }}/health"
+  register: _dgraph_alpha_health
+  until: _dgraph_alpha_health.status == 200
+  retries: 60
+  delay: 5
+
+# --- Admin password ------------------------------------------------------------------
+# ACL starts with groot / "password". Log in with the wanted password first;
+# only if that fails, log in with the default and change it. /admin answers
+# localhost, so this runs on the first host against its own Alpha.
+
+- name: Log in as groot with the configured password
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ _dgraph_alpha_http }}/admin"
+    method: POST
+    body_format: json
+    body:
+      query: 'mutation ($p: String!) { login(userId: "groot", password: $p) { response { accessJWT } } }'
+      variables: {p: "{{ dgraph_admin_password }}"}
+  register: _dgraph_login
+  when: _dgraph_is_first | bool
+  no_log: true
+
+- name: Log in as groot with the default password
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ _dgraph_alpha_http }}/admin"
+    method: POST
+    body_format: json
+    body:
+      query: 'mutation { login(userId: "groot", password: "password") { response { accessJWT } } }'
+  register: _dgraph_default_login
+  failed_when: (_dgraph_default_login.json.data.login | default(none)) is none
+  when:
+    - _dgraph_is_first | bool
+    - (_dgraph_login.json.data.login | default(none)) is none
+  no_log: true
+
+- name: Change the groot password
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ _dgraph_alpha_http }}/admin"
+    method: POST
+    body_format: json
+    headers:
+      X-Dgraph-AccessToken: "{{ _dgraph_default_login.json.data.login.response.accessJWT }}"
+    body:
+      query: 'mutation ($p: String!) { updateUser(input: {filter: {name: {eq: "groot"}}, set: {password: $p}}) { user { name } } }'
+      variables: {p: "{{ dgraph_admin_password }}"}
+  register: _dgraph_update
+  failed_when: (_dgraph_update.json.errors | default([])) | length > 0
+  changed_when: true
+  when:
+    - _dgraph_is_first | bool
+    - (_dgraph_login.json.data.login | default(none)) is none
+  no_log: true

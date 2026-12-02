@@ -1,0 +1,56 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# PostgreSQL in Podman, off the Kubernetes cluster.
+#   single:  one server (the only host in the group)
+#   cluster: a primary plus streaming-replication hot standbys (all hosts in
+#            the group); the primary is the first host unless set below.
+# single: one PostgreSQL server with the DocumentDB extension, plus a
+#         FerretDB gateway that speaks the MongoDB wire protocol.
+# cluster: one primary and streaming-replication standbys, each with its
+#          own gateway (standby gateways are read-only).
+documentdb_mode: single
+documentdb_group: documentdb
+
+# PostgreSQL with the DocumentDB extension, built by the FerretDB project
+# (DocumentDB publishes only a development image so far).
+documentdb_image: ghcr.io/ferretdb/postgres-documentdb
+documentdb_version: "17-0.107.0-ferretdb-2.7.0"
+documentdb_postgres_major: 17         # PostgreSQL major version inside the image
+documentdb_container_name: documentdb-postgres
+documentdb_port: 5432
+documentdb_shm_size: 256m
+
+# MongoDB wire-protocol gateway in front of each PostgreSQL server.
+documentdb_gateway_image: ghcr.io/ferretdb/ferretdb
+documentdb_gateway_version: "2.7.0"   # must match the version in documentdb_version
+documentdb_gateway_container_name: documentdb-gateway
+documentdb_gateway_port: 27017
+
+# Password of the PostgreSQL superuser "postgres"; also the first MongoDB
+# user (connect as postgres / this password).
+documentdb_superuser_password: ""
+
+documentdb_replication_user: replicator
+documentdb_replication_password: ""
+documentdb_primary: ""
+documentdb_synchronous_standby_names: ""
+
+# Networks allowed to log in to PostgreSQL directly with a password.
+documentdb_allowed_cidrs:
+  - 0.0.0.0/0
+
+# Extra PostgreSQL settings. Do not set shared_preload_libraries: the image
+# writes the DocumentDB libraries into postgresql.conf when it initialises.
+documentdb_settings: {}

@@ -1,0 +1,51 @@
+{#
+  Copyright 2026 Pouya Vedadiyan. All rights reserved.
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+#}
+{# Chart values are built as one dict and serialised once; coco_values_extra
+   is deep-merged on top. Every shim the chart enables by default is listed
+   explicitly, so only the ones in coco_shims stay enabled. #}
+{% set chart_default_shims = ['qemu-snp', 'qemu-tdx', 'qemu-coco-dev', 'qemu-coco-dev-runtime-rs', 'qemu-nvidia-gpu-snp', 'qemu-nvidia-gpu-tdx'] %}
+{% set acc = namespace(shims={}) %}
+{% for shim in (chart_default_shims + coco_shims) | unique %}
+{%   set acc.shims = acc.shims | combine({shim: {'enabled': shim in coco_shims}}) %}
+{% endfor %}
+{% set label_key, label_value = coco_node_label.split('=', 1) %}
+{% set values = {
+     'kata-as-coco-runtime': {
+       'k8sDistribution': 'rke2',
+       'imagePullPolicy': 'IfNotPresent',
+       'nodeSelector': {label_key: label_value},
+       'shims': acc.shims,
+     },
+   } %}
+---
+# Installed by RKE2's helm-controller. The HelmChart lives in kube-system
+# (as in the RKE2 docs); the chart deploys into the target namespace.
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: {{ coco_release }}
+  namespace: kube-system
+spec:
+  chart: {{ coco_chart }}
+  version: {{ coco_chart_version | to_json }}
+  targetNamespace: {{ coco_namespace }}
+  createNamespace: true
+  timeout: {{ (coco_wait_timeout | string ~ 's') | to_json }}
+  # Don't uninstall/reinstall a release whose upgrade failed: the uninstall
+  # removes the runtimes from every node.
+  failurePolicy: abort
+  valuesContent: |-
+    {{ values | combine(coco_values_extra, recursive=true) | to_nice_yaml(indent=2) | indent(4) }}

@@ -1,0 +1,90 @@
+{#
+  Copyright 2026 Pouya Vedadiyan. All rights reserved.
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+#}
+{# Chart values are built as one dict and serialised once; prometheus_values_extra
+   is deep-merged on top. #}
+{% set sc = {'storageClassName': prometheus_storage_class} if prometheus_storage_class | length > 0 else {} %}
+{% set prometheus_ingress = {'enabled': true, 'ingressClassName': prometheus_ingress_class, 'hosts': [prometheus_prometheus_hostname], 'paths': ['/'], 'pathType': 'Prefix'} if prometheus_prometheus_hostname | length > 0 else {'enabled': false} %}
+{% set alertmanager_ingress = {'enabled': true, 'ingressClassName': prometheus_ingress_class, 'hosts': [prometheus_alertmanager_hostname], 'paths': ['/'], 'pathType': 'Prefix'} if prometheus_alertmanager_hostname | length > 0 else {'enabled': false} %}
+{% set grafana_ingress = {'enabled': true, 'ingressClassName': prometheus_ingress_class, 'hosts': [prometheus_grafana_hostname], 'path': '/'} if prometheus_grafana_hostname | length > 0 else {'enabled': false} %}
+{% set control_plane = {
+     'kubeEtcd': {'enabled': true},
+     'kubeControllerManager': {'enabled': true},
+     'kubeScheduler': {'enabled': true},
+     'kubeProxy': {'enabled': true, 'service': {'selector': {'component': 'kube-proxy'}}},
+   } if prometheus_scrape_rke2_control_plane | bool else {
+     'kubeEtcd': {'enabled': false},
+     'kubeControllerManager': {'enabled': false},
+     'kubeScheduler': {'enabled': false},
+     'kubeProxy': {'enabled': false},
+   } %}
+{% set values = {
+     'crds': {'enabled': true},
+     'prometheus': {
+       'ingress': prometheus_ingress,
+       'prometheusSpec': {
+         'replicas': prometheus_replicas | int,
+         'retention': prometheus_retention,
+         'retentionSize': prometheus_retention_size,
+         'serviceMonitorSelectorNilUsesHelmValues': false,
+         'podMonitorSelectorNilUsesHelmValues': false,
+         'ruleSelectorNilUsesHelmValues': false,
+         'probeSelectorNilUsesHelmValues': false,
+         'scrapeConfigSelectorNilUsesHelmValues': false,
+         'storageSpec': {'volumeClaimTemplate': {'spec': {
+           'accessModes': ['ReadWriteOnce'],
+           'resources': {'requests': {'storage': prometheus_volume_size}},
+         } | combine(sc)}},
+       },
+     },
+     'alertmanager': {
+       'enabled': prometheus_alertmanager_enabled | bool,
+       'ingress': alertmanager_ingress,
+       'alertmanagerSpec': {'storage': {'volumeClaimTemplate': {'spec': {
+         'accessModes': ['ReadWriteOnce'],
+         'resources': {'requests': {'storage': prometheus_alertmanager_volume_size}},
+       } | combine(sc)}}},
+     },
+     'grafana': {
+       'enabled': prometheus_grafana_enabled | bool,
+       'admin': {
+         'existingSecret': prometheus_release ~ '-grafana-admin',
+         'userKey': 'admin-user',
+         'passwordKey': 'admin-password',
+       },
+       'persistence': {'enabled': true, 'size': prometheus_grafana_volume_size} | combine(sc),
+       'ingress': grafana_ingress,
+     },
+   } | combine(control_plane) %}
+---
+# Installed by RKE2's helm-controller. The HelmChart lives in kube-system
+# (as in the RKE2 docs); the chart deploys into the target namespace.
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: {{ prometheus_release }}
+  namespace: kube-system
+spec:
+  repo: {{ prometheus_chart_repo }}
+  chart: kube-prometheus-stack
+  version: {{ prometheus_chart_version | to_json }}
+  targetNamespace: {{ prometheus_namespace }}
+  createNamespace: true
+  timeout: {{ (prometheus_wait_timeout | string ~ 's') | to_json }}
+  # Don't uninstall/reinstall a release whose upgrade failed: for a chart
+  # that ships CRDs that can delete them and every object of those kinds.
+  failurePolicy: abort
+  valuesContent: |-
+    {{ values | combine(prometheus_values_extra, recursive=true) | to_nice_yaml(indent=2) | indent(4) }}

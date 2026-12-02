@@ -1,0 +1,76 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Installs the chart. Node prerequisites are in tasks/prerequisites.yml and
+# must run on every node first (playbooks/longhorn.yml does both).
+
+# With fewer data nodes than replicas, every volume stays Degraded.
+- name: Validate Longhorn settings
+  ansible.builtin.assert:
+    that:
+      - longhorn_replica_count | int >= 1
+      - groups['rke2'] | default([]) | length == 0 or longhorn_replica_count | int <= groups['rke2'] | length
+    fail_msg: >-
+      longhorn_replica_count ({{ longhorn_replica_count }}) is higher than the number of
+      RKE2 nodes in the inventory ({{ groups['rke2'] | default([]) | length }}); volumes
+      would never become healthy. Lower it or add nodes.
+    quiet: true
+
+- name: Apply Longhorn HelmChart
+  kubernetes.core.k8s:
+    kubeconfig: "{{ longhorn_kubeconfig }}"
+    state: present
+    apply: true
+    template: longhorn-helmchart.yml.j2
+
+# --- Readiness ------------------------------------------------------------------
+# helm-controller installs the chart asynchronously, and longhorn-driver-deployer
+# then creates the CSI components, so poll until each exists and is ready.
+
+- name: Wait for Longhorn managers on every node
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ longhorn_kubeconfig }}"
+    kind: DaemonSet
+    name: longhorn-manager
+    namespace: longhorn-system
+    wait: true
+    wait_timeout: 60
+  register: longhorn_manager
+  until: longhorn_manager.resources | length > 0
+  retries: "{{ (longhorn_wait_timeout | int / 15) | int }}"
+  delay: 15
+
+- name: Wait for the Longhorn CSI plugin on every node
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ longhorn_kubeconfig }}"
+    kind: DaemonSet
+    name: longhorn-csi-plugin
+    namespace: longhorn-system
+    wait: true
+    wait_timeout: 60
+  register: longhorn_csi
+  until: longhorn_csi.resources | length > 0
+  retries: "{{ (longhorn_wait_timeout | int / 15) | int }}"
+  delay: 15
+
+- name: Wait for the longhorn StorageClass
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ longhorn_kubeconfig }}"
+    api_version: storage.k8s.io/v1
+    kind: StorageClass
+    name: longhorn
+  register: longhorn_sc
+  until: longhorn_sc.resources | length > 0
+  retries: "{{ (longhorn_wait_timeout | int / 15) | int }}"
+  delay: 15

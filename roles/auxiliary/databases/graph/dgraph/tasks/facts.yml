@@ -1,0 +1,70 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Topology facts and validation, included by main.yml (kept separate so it can
+# be tested on its own).
+
+# Every host records its own address first, so the others can look it up.
+- name: Work out the Dgraph topology
+  ansible.builtin.set_fact:
+    _dgraph_address: "{{ database_address | default(ansible_host | default(inventory_hostname)) }}"
+    _dgraph_members: "{{ groups[dgraph_group][:1] if dgraph_mode == 'single' else groups[dgraph_group] }}"
+    _dgraph_dir: "{{ databases_base_dir }}/dgraph"
+    _dgraph_replicas: "{{ 1 if dgraph_mode == 'single' else dgraph_replicas | int }}"
+    _dgraph_zero_grpc: "{{ 5080 + dgraph_port_offset | int }}"
+    _dgraph_zero_http: "{{ 6080 + dgraph_port_offset | int }}"
+    _dgraph_alpha_internal: "{{ 7080 + dgraph_port_offset | int }}"
+    _dgraph_alpha_http: "{{ 8080 + dgraph_port_offset | int }}"
+    _dgraph_alpha_grpc: "{{ 9080 + dgraph_port_offset | int }}"
+
+# Zeros run on the first hosts of the group. A Zero's raft index must be
+# unique and never change: it is the host's position in the group, so only
+# ever append hosts to the group.
+- name: Work out Dgraph peers
+  ansible.builtin.set_fact:
+    _dgraph_is_first: "{{ inventory_hostname == _dgraph_members[0] }}"
+    _dgraph_zero_count_effective: "{{ 1 if dgraph_mode == 'single' else dgraph_zero_count | int }}"
+
+- name: Work out Dgraph Zero members
+  ansible.builtin.set_fact:
+    _dgraph_zero_members: "{{ _dgraph_members[0 : _dgraph_zero_count_effective | int] }}"
+
+- name: Work out Dgraph Zero placement
+  ansible.builtin.set_fact:
+    _dgraph_runs_zero: "{{ inventory_hostname in _dgraph_zero_members }}"
+    _dgraph_raft_idx: "{{ _dgraph_zero_members.index(inventory_hostname) + 1 if inventory_hostname in _dgraph_zero_members else 0 }}"
+    _dgraph_zero_addresses: >-
+      {{ _dgraph_zero_members
+         | map('extract', hostvars, '_dgraph_address')
+         | map('regex_replace', '$', ':' ~ _dgraph_zero_grpc)
+         | list }}
+
+- name: Validate Dgraph settings
+  ansible.builtin.assert:
+    that:
+      - dgraph_mode in ['single', 'cluster']
+      - dgraph_mode != 'single' or groups[dgraph_group] | length == 1
+      - dgraph_mode != 'cluster' or groups[dgraph_group] | length >= 3
+      - dgraph_mode != 'cluster' or dgraph_replicas | int is odd
+      - dgraph_mode != 'cluster' or (dgraph_zero_count | int is odd and dgraph_zero_count | int <= groups[dgraph_group] | length)
+      - dgraph_mode != 'cluster' or (groups[dgraph_group] | length) % (dgraph_replicas | int) == 0
+      - dgraph_acl_secret | length >= 32
+      - dgraph_admin_password | length >= 6
+    fail_msg: >-
+      dgraph_mode must be single (exactly one host in {{ dgraph_group }}) or cluster
+      (3+ hosts, dgraph_replicas odd, host count a multiple of it, dgraph_zero_count
+      odd and no more than the host count). Set
+      dgraph_acl_secret (32+ characters) and dgraph_admin_password (6+ characters);
+      keep both in ansible-vault.
+    quiet: true

@@ -1,0 +1,104 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+- name: Work out the topology and validate settings
+  ansible.builtin.include_tasks: facts.yml
+
+- name: Open the InfluxDB port
+  ansible.builtin.include_role:
+    name: auxiliary/databases/common
+    tasks_from: firewall
+  vars:
+    databases_ports: ["{{ influxdb_port }}"]
+
+- name: Create InfluxDB directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.owner }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: "{{ _influxdb_dir }}", owner: "0", mode: "0755"}
+    - {path: "{{ _influxdb_dir }}/data", owner: "1500", mode: "0750"}   # influxdb3 user in the image
+    - {path: "{{ _influxdb_dir }}/secrets", owner: "1500", mode: "0700"}
+
+# Read at startup and applied only while no admin token exists.
+- name: Write the admin token file
+  ansible.builtin.copy:
+    content: "{{ {'token': influxdb_admin_token, 'name': '_admin', 'description': 'Managed by Ansible'} | to_nice_json }}\n"
+    dest: "{{ _influxdb_dir }}/secrets/admin-token.json"
+    owner: "1500"
+    group: "1500"
+    mode: "0600"
+  no_log: true
+
+- name: Write the Enterprise licence
+  ansible.builtin.copy:
+    content: "{{ influxdb_license_file_content }}"
+    dest: "{{ _influxdb_dir }}/secrets/license"
+    owner: "1500"
+    group: "1500"
+    mode: "0600"
+  no_log: true
+  when: influxdb_mode == 'cluster'
+
+- name: Work out the server arguments
+  ansible.builtin.set_fact:
+    _influxdb_args: >-
+      {{ ['serve',
+          '--node-id=' ~ _influxdb_node_id,
+          '--http-bind=0.0.0.0:' ~ influxdb_port,
+          '--admin-token-file=/etc/influxdb3/admin-token.json',
+          '--object-store=' ~ influxdb_object_store,
+          '--disable-telemetry-upload']
+         + (['--data-dir=/var/lib/influxdb3/data'] if influxdb_object_store == 'file' else [])
+         + (['--bucket=' ~ influxdb_s3_bucket, '--aws-default-region=' ~ influxdb_s3_region]
+            + (['--aws-endpoint=' ~ influxdb_s3_endpoint] if influxdb_s3_endpoint | length > 0 else [])
+            + (['--aws-allow-http'] if influxdb_s3_allow_http | bool else [])
+            if influxdb_object_store == 's3' else [])
+         + (['--cluster-id=' ~ influxdb_cluster_id,
+             '--mode=' ~ ('ingest,query,compact' if inventory_hostname == _influxdb_compactor else 'ingest,query'),
+             '--license-file=/etc/influxdb3/license']
+            if influxdb_mode == 'cluster' else [])
+         + influxdb_extra_args }}
+
+- name: Run InfluxDB
+  containers.podman.podman_container:
+    name: "{{ influxdb_container_name }}"
+    image: "{{ influxdb_image }}:{{ influxdb_version }}-{{ _influxdb_edition }}"
+    state: started
+    restart_policy: always
+    network: host
+    # S3 keys are read from the environment, so they never appear in arguments.
+    env: >-
+      {{ {'AWS_ACCESS_KEY_ID': influxdb_s3_access_key, 'AWS_SECRET_ACCESS_KEY': influxdb_s3_secret_key}
+         if influxdb_object_store == 's3' else {} }}
+    volume: >-
+      {{ [_influxdb_dir ~ '/data:/var/lib/influxdb3:Z',
+          _influxdb_dir ~ '/secrets/admin-token.json:/etc/influxdb3/admin-token.json:ro,Z']
+         + ([_influxdb_dir ~ '/secrets/license:/etc/influxdb3/license:ro,Z'] if influxdb_mode == 'cluster' else []) }}
+    command: "{{ _influxdb_args }}"
+  no_log: true
+
+- name: Wait for InfluxDB
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ influxdb_port }}/health"
+    headers:
+      Authorization: "Bearer {{ influxdb_admin_token }}"
+  register: _influxdb_health
+  until: _influxdb_health.status == 200
+  retries: 90
+  delay: 2
+  no_log: true

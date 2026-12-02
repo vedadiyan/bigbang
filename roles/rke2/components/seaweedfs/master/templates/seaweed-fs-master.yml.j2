@@ -1,0 +1,147 @@
+{#
+  Copyright 2026 Pouya Vedadiyan. All rights reserved.
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+#}
+{% set grpc_port = seaweed_fs_master_port | int + 10000 %}
+{% set master_peers %}{% for i in range(seaweed_fs_master_replicas | int) %}{{ seaweed_fs_master_name }}-{{ i }}.{{ seaweed_fs_master_service_name }}.{{ seaweed_fs_namespace }}:{{ seaweed_fs_master_port }}{{ '' if loop.last else ',' }}{% endfor %}{% endset %}
+{% set storage_class = seaweed_fs_master_storage_class or seaweed_fs_storage_class %}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ seaweed_fs_master_service_name }}
+  labels:
+    app: {{ seaweed_fs_master_name }}
+    app.kubernetes.io/component: master
+    app.kubernetes.io/part-of: seaweedfs
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app: {{ seaweed_fs_master_name }}
+  ports:
+    - name: http
+      port: {{ seaweed_fs_master_port }}
+      targetPort: http
+    - name: grpc
+      port: {{ grpc_port }}
+      targetPort: grpc
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ seaweed_fs_master_name }}
+  labels:
+    app: {{ seaweed_fs_master_name }}
+    app.kubernetes.io/component: master
+    app.kubernetes.io/part-of: seaweedfs
+spec:
+  maxUnavailable: {{ [((seaweed_fs_master_replicas | int) - 1) // 2, 1] | max }}
+  selector:
+    matchLabels:
+      app: {{ seaweed_fs_master_name }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ seaweed_fs_master_name }}
+  labels:
+    app: {{ seaweed_fs_master_name }}
+    app.kubernetes.io/component: master
+    app.kubernetes.io/part-of: seaweedfs
+spec:
+  serviceName: {{ seaweed_fs_master_service_name }}
+  replicas: {{ seaweed_fs_master_replicas }}
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app: {{ seaweed_fs_master_name }}
+  template:
+    metadata:
+      labels:
+        app: {{ seaweed_fs_master_name }}
+        app.kubernetes.io/component: master
+        app.kubernetes.io/part-of: seaweedfs
+    spec:
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 60
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app: {{ seaweed_fs_master_name }}
+      containers:
+        - name: master
+          image: {{ seaweed_fs_image }}:{{ seaweed_fs_version }}
+          imagePullPolicy: {{ seaweed_fs_image_pull_policy }}
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          args:
+            - master
+            # -ip must match this pod's entry in -peers exactly; raft uses it as the node id
+            - -ip=$(POD_NAME).{{ seaweed_fs_master_service_name }}.{{ seaweed_fs_namespace }}
+            - -ip.bind=0.0.0.0
+            - -port={{ seaweed_fs_master_port }}
+            - -port.grpc={{ grpc_port }}
+            - -mdir=/data
+            - -peers={{ master_peers if seaweed_fs_master_replicas | int > 1 else 'none' }}
+            - -volumeSizeLimitMB={{ seaweed_fs_master_volume_size_limit_mb }}
+            - -defaultReplication={{ seaweed_fs_master_default_replication }}
+            - -telemetry={{ seaweed_fs_master_telemetry | bool | lower }}
+{% for arg in seaweed_fs_master_extra_args %}
+            - {{ arg | to_json }}
+{% endfor %}
+          ports:
+            - name: http
+              containerPort: {{ seaweed_fs_master_port }}
+            - name: grpc
+              containerPort: {{ grpc_port }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 10
+          resources: {{ seaweed_fs_master_resources | to_json }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+{% if storage_class %}
+        storageClassName: {{ storage_class }}
+{% endif %}
+        resources:
+          requests:
+            storage: {{ seaweed_fs_master_volume_size }}

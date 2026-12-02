@@ -1,0 +1,64 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Everything, in dependency order. Each imported playbook can also be run on its own.
+- name: Quay registry
+  ansible.builtin.import_playbook: quay.yml
+
+# Off-cluster databases (Podman); only groups with hosts are touched.
+- name: Databases
+  ansible.builtin.import_playbook: databases.yml
+- name: HashiCorp Vault
+  ansible.builtin.import_playbook: vault.yml
+- name: Loki and Grafana
+  ansible.builtin.import_playbook: observability.yml
+- name: Bytebase
+  ansible.builtin.import_playbook: bytebase.yml
+
+- name: RKE2 cluster and add-ons
+  ansible.builtin.import_playbook: rke2.yml
+
+# Storage first: the components below request Longhorn volumes.
+- name: Longhorn storage
+  ansible.builtin.import_playbook: longhorn.yml
+
+- name: Prometheus monitoring
+  ansible.builtin.import_playbook: prometheus.yml
+
+- name: SeaweedFS
+  ansible.builtin.import_playbook: seaweedfs.yml
+
+- name: NATS
+  ansible.builtin.import_playbook: nats.yml
+
+- name: Argo CD
+  ansible.builtin.import_playbook: argocd.yml
+
+# Optional: only when nodes are assigned to the coco_nodes group.
+- name: Confidential Containers
+  ansible.builtin.import_playbook: confidential-containers.yml
+  when: groups['coco_nodes'] | default([]) | length > 0
+
+# Last, so its baseline policies see the finished platform.
+- name: Kubewarden policies
+  ansible.builtin.import_playbook: kubewarden.yml
+- name: Fluent Bit log shipping to Loki
+  ansible.builtin.import_playbook: fluent-bit.yml
+  when: groups['loki'] | default([]) | length > 0 or fluent_bit_loki_host | default('') | length > 0
+- name: Feldera
+  ansible.builtin.import_playbook: feldera.yml
+  when: feldera_db_host | default('') | length > 0
+# Last: pipelines may write to services in the cluster (e.g. NATS).
+- name: Debezium Server
+  ansible.builtin.import_playbook: debezium.yml

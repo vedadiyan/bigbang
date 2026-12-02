@@ -1,0 +1,236 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Runs on every host in documentdb_group. Tasks run host by host in lockstep,
+# so the primary is up and prepared before the standbys copy it.
+
+- name: Work out the topology and validate settings
+  ansible.builtin.include_tasks: facts.yml
+
+- name: Open DocumentDB PostgreSQL ports
+  ansible.builtin.include_role:
+    name: auxiliary/databases/common
+    tasks_from: firewall
+  vars:
+    databases_ports: ["{{ documentdb_port }}", "{{ documentdb_gateway_port }}"]
+
+# --- Files ----------------------------------------------------------------------
+
+- name: Create DocumentDB PostgreSQL directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.owner }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: "{{ _documentdb_dir }}", owner: "0", mode: "0755"}
+    - {path: "{{ _documentdb_dir }}/data", owner: "999", mode: "0700"}   # postgres user in the image
+
+- name: Write pg_hba.conf
+  ansible.builtin.template:
+    src: pg_hba.conf.j2
+    dest: "{{ _documentdb_dir }}/pg_hba.conf"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload DocumentDB PostgreSQL configuration
+
+# --- Container definition (shared by primary and standbys) ------------------------
+
+- name: Define the DocumentDB PostgreSQL server settings
+  ansible.builtin.set_fact:
+    _documentdb_settings:
+      listen_addresses: "*"
+      port: "{{ documentdb_port }}"
+      hba_file: /etc/postgresql/pg_hba.conf
+      password_encryption: scram-sha-256
+      wal_level: replica
+      max_wal_senders: "10"
+      max_replication_slots: "10"
+      hot_standby: "on"
+      # caps WAL kept for a standby that is gone, so it can't fill the disk
+      max_slot_wal_keep_size: 10GB
+      synchronous_standby_names: "{{ documentdb_synchronous_standby_names }}"
+
+# postgres accepts every setting as --name=value on its command line.
+- name: Build the DocumentDB PostgreSQL command line
+  ansible.builtin.set_fact:
+    _documentdb_args: >-
+      {{ (_documentdb_settings | combine(documentdb_settings) | dict2items | map(attribute='key') | map('regex_replace', '^', '--'))
+         | zip(_documentdb_settings | combine(documentdb_settings) | dict2items | map(attribute='value') | map('string'))
+         | map('join', '=') | list }}
+
+- name: Escape passwords for psql
+  ansible.builtin.set_fact:
+    # psql \set values in single quotes: double the quotes, escape backslashes
+    # (block scalars: YAML must not process the backslashes)
+    _documentdb_su_pw_q: >-
+      {{ documentdb_superuser_password | replace('\\', '\\\\') | replace("'", "''") }}
+    _documentdb_repl_pw_q: >-
+      {{ documentdb_replication_password | replace('\\', '\\\\') | replace("'", "''") }}
+  no_log: true
+
+# --- Primary --------------------------------------------------------------------
+
+- name: Run the DocumentDB PostgreSQL primary
+  containers.podman.podman_container:
+    name: "{{ documentdb_container_name }}"
+    image: "{{ documentdb_image }}:{{ documentdb_version }}"
+    state: started
+    restart_policy: always
+    network: host
+    shm_size: "{{ documentdb_shm_size }}"
+    env:
+      # only used when the data directory is initialised; kept in sync below
+      POSTGRES_PASSWORD: "{{ documentdb_superuser_password }}"
+    volume:
+      - "{{ _documentdb_dir }}/data:{{ _documentdb_mount }}:Z"
+      - "{{ _documentdb_dir }}/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro,Z"
+    command: "{{ _documentdb_args }}"
+  when: _documentdb_is_primary | bool
+  no_log: true
+
+- name: Wait for the primary to accept connections
+  ansible.builtin.command:
+    cmd: podman exec {{ documentdb_container_name }} pg_isready -U postgres -p {{ documentdb_port }}
+  register: _documentdb_ready
+  until: _documentdb_ready.rc == 0
+  retries: 60
+  delay: 5
+  changed_when: false
+  when: _documentdb_is_primary | bool
+
+# Keeps the superuser password, the replication role and one replication slot
+# per standby in line with the inventory. Passwords go in on stdin, never argv.
+- name: Configure roles and replication slots on the primary
+  ansible.builtin.command:
+    cmd: podman exec -i {{ documentdb_container_name }} psql -U postgres -p {{ documentdb_port }} -v ON_ERROR_STOP=1 -q -X
+    stdin: |
+      \set su_pw '{{ _documentdb_su_pw_q }}'
+      SELECT format('ALTER ROLE postgres PASSWORD %L', :'su_pw') \gexec
+      {% if documentdb_mode == 'cluster' %}
+      \set repl_user '{{ documentdb_replication_user }}'
+      \set repl_pw '{{ _documentdb_repl_pw_q }}'
+      SELECT format('CREATE ROLE %I WITH REPLICATION LOGIN', :'repl_user')
+        WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'repl_user') \gexec
+      SELECT format('ALTER ROLE %I WITH REPLICATION LOGIN PASSWORD %L', :'repl_user', :'repl_pw') \gexec
+      {% for standby in _documentdb_standbys %}
+      SELECT pg_create_physical_replication_slot('{{ hostvars[standby]._documentdb_slot }}')
+        WHERE NOT EXISTS (SELECT 1 FROM pg_replication_slots WHERE slot_name = '{{ hostvars[standby]._documentdb_slot }}');
+      {% endfor %}
+      {% endif %}
+  when: _documentdb_is_primary | bool
+  changed_when: false
+  no_log: true
+
+# --- Standbys -------------------------------------------------------------------
+
+- name: Check whether this standby has data
+  ansible.builtin.stat:
+    path: "{{ _documentdb_dir }}/data{{ _documentdb_pgdata | regex_replace('^' ~ _documentdb_mount, '') }}/PG_VERSION"
+  register: _documentdb_standby_data
+  when: not (_documentdb_is_primary | bool)
+
+# Copies the primary and writes standby.signal plus primary_conninfo (-R),
+# using this standby's replication slot (-S).
+- name: Clone the primary into this standby
+  ansible.builtin.command:
+    cmd: >-
+      podman run --rm --network host --user 999:999 --env PGPASSWORD
+      --volume {{ _documentdb_dir }}/data:{{ _documentdb_mount }}:Z
+      {{ documentdb_image }}:{{ documentdb_version }}
+      pg_basebackup --host {{ _documentdb_primary_address }} --port {{ documentdb_port }}
+      --username {{ documentdb_replication_user }} --pgdata {{ _documentdb_pgdata }}
+      --write-recovery-conf --wal-method stream --slot {{ _documentdb_slot }} --checkpoint fast --progress
+  environment:
+    PGPASSWORD: "{{ documentdb_replication_password }}"
+  when:
+    - not (_documentdb_is_primary | bool)
+    - not _documentdb_standby_data.stat.exists
+  changed_when: true
+  no_log: true
+
+- name: Run the DocumentDB PostgreSQL standby
+  containers.podman.podman_container:
+    name: "{{ documentdb_container_name }}"
+    image: "{{ documentdb_image }}:{{ documentdb_version }}"
+    state: started
+    restart_policy: always
+    network: host
+    shm_size: "{{ documentdb_shm_size }}"
+    env:
+      POSTGRES_PASSWORD: "{{ documentdb_superuser_password }}"
+    volume:
+      - "{{ _documentdb_dir }}/data:{{ _documentdb_mount }}:Z"
+      - "{{ _documentdb_dir }}/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro,Z"
+    command: "{{ _documentdb_args }}"
+  when: not (_documentdb_is_primary | bool)
+  no_log: true
+
+- name: Wait for the standby to accept connections
+  ansible.builtin.command:
+    cmd: podman exec {{ documentdb_container_name }} pg_isready -U postgres -p {{ documentdb_port }}
+  register: _documentdb_standby_ready
+  until: _documentdb_standby_ready.rc == 0
+  retries: 60
+  delay: 5
+  changed_when: false
+  when: not (_documentdb_is_primary | bool)
+
+# --- Verification ---------------------------------------------------------------
+
+- name: Wait until every standby is streaming from the primary
+  ansible.builtin.command:
+    cmd: >-
+      podman exec {{ documentdb_container_name }} psql -U postgres -p {{ documentdb_port }} -tAX
+      -c "SELECT count(*) FROM pg_stat_replication WHERE state = 'streaming'"
+  register: _documentdb_streaming
+  until: _documentdb_streaming.stdout | trim | int >= _documentdb_standbys | length
+  retries: 60
+  delay: 5
+  changed_when: false
+  when:
+    - documentdb_mode == 'cluster'
+    - _documentdb_is_primary | bool
+
+- name: URL-encode the gateway credentials
+  ansible.builtin.set_fact:
+    _documentdb_gateway_url: >-
+      postgres://postgres:{{ documentdb_superuser_password | urlencode | replace('/', '%2F') }}@127.0.0.1:{{ documentdb_port }}/postgres
+  no_log: true
+
+# The gateway connects to the local PostgreSQL server: read-write on the
+# primary, read-only on standbys. Clients authenticate as PostgreSQL users.
+- name: Run the MongoDB gateway (FerretDB)
+  containers.podman.podman_container:
+    name: "{{ documentdb_gateway_container_name }}"
+    image: "{{ documentdb_gateway_image }}:{{ documentdb_gateway_version }}"
+    state: started
+    restart_policy: always
+    network: host
+    env:
+      FERRETDB_POSTGRESQL_URL: "{{ _documentdb_gateway_url }}"
+      FERRETDB_LISTEN_ADDR: ":{{ documentdb_gateway_port }}"
+      FERRETDB_TELEMETRY: disable
+  no_log: true
+
+- name: Wait for the gateway
+  ansible.builtin.wait_for:
+    port: "{{ documentdb_gateway_port }}"
+    host: 127.0.0.1
+    timeout: 120
+
+- name: Apply configuration changes
+  ansible.builtin.meta: flush_handlers

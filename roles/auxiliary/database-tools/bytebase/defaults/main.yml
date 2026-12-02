@@ -1,0 +1,43 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# single: one Bytebase server (free Community licence). Its metadata goes
+#         to an embedded PostgreSQL unless bytebase_db_host is set.
+# cluster: one replica per host, started with --ha, sharing an external
+#          PostgreSQL. Requires a Bytebase Enterprise licence with HA enabled
+#          (uploaded in the web console); see bytebase_ha_license_confirmed.
+bytebase_mode: single
+bytebase_group: bytebase
+
+bytebase_image: docker.io/bytebase/bytebase
+bytebase_version: "3.25.0"
+bytebase_container_name: bytebase
+bytebase_port: 8080
+
+# The URL users open; Bytebase uses it in links and webhooks. Empty:
+# http://<first host>:<port>. In cluster mode, the load balancer's URL.
+bytebase_external_url: ""
+
+# Metadata database (PostgreSQL 14+), e.g. the off-cluster postgres role.
+bytebase_db_host: ""
+bytebase_db_port: 5432
+bytebase_db_name: bytebase
+bytebase_db_user: bytebase
+bytebase_db_password: ""
+
+# Cluster mode: the first run starts only the first replica, so you can
+# upload the HA licence in its console. Set this to true afterwards to
+# start the others. Bytebase disables its background runners when several
+# replicas run without HA in the licence.
+bytebase_ha_license_confirmed: false

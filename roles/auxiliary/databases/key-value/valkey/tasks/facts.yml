@@ -1,0 +1,49 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Topology facts and validation, included by main.yml (kept separate so it can
+# be tested on its own).
+
+# Every host records its own address first, so the others can look it up.
+- name: Work out the Valkey topology
+  ansible.builtin.set_fact:
+    _valkey_address: "{{ database_address | default(ansible_host | default(inventory_hostname)) }}"
+    _valkey_members: "{{ groups[valkey_group][:1] if valkey_mode == 'single' else groups[valkey_group] }}"
+    _valkey_dir: "{{ databases_base_dir }}/valkey"
+
+- name: Work out Valkey cluster addresses
+  ansible.builtin.set_fact:
+    _valkey_is_first: "{{ inventory_hostname == _valkey_members[0] }}"
+    _valkey_endpoints: "{{ _valkey_members | map('extract', hostvars, '_valkey_address') | map('regex_replace', '$', ':' ~ valkey_port) | list }}"
+    _valkey_masters: "{{ (groups[valkey_group] | length) // (valkey_cluster_replicas | int + 1) }}"
+
+- name: Validate Valkey settings
+  ansible.builtin.assert:
+    that:
+      - valkey_mode in ['single', 'cluster']
+      - valkey_mode != 'single' or groups[valkey_group] | length == 1
+      - valkey_mode != 'cluster' or (groups[valkey_group] | length) % (valkey_cluster_replicas | int + 1) == 0
+      - valkey_mode != 'cluster' or _valkey_masters | int >= 3
+      - valkey_password | length > 0
+      - "'\n' not in valkey_password"
+      # valkey-cli --cluster create and cluster-announce-ip take IP addresses
+      - valkey_mode != 'cluster' or _valkey_address is match('^[0-9.]+$')
+    fail_msg: >-
+      valkey_mode must be single (exactly one host in {{ valkey_group }}) or cluster.
+      Valkey Cluster needs at least 3 masters and the host count must be a multiple
+      of (valkey_cluster_replicas + 1): {{ groups[valkey_group] | length }} hosts with
+      {{ valkey_cluster_replicas }} replica(s) per master doesn't fit. In cluster mode each
+      host's address (database_address or ansible_host) must be an IPv4 address. Set
+      valkey_password (single line, ansible-vault recommended).
+    quiet: true

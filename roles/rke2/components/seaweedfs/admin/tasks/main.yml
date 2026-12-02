@@ -1,0 +1,64 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+- name: Validate SeaweedFS admin credentials
+  ansible.builtin.assert:
+    that:
+      - seaweed_fs_admin_user | length > 0
+      - seaweed_fs_admin_password | length > 0
+    fail_msg: Set seaweed_fs_admin_user and seaweed_fs_admin_password (ansible-vault recommended).
+    quiet: true
+
+- name: Apply SeaweedFS admin credentials secret
+  kubernetes.core.k8s:
+    kubeconfig: "{{ seaweed_fs_kubeconfig }}"
+    namespace: "{{ seaweed_fs_namespace }}"
+    state: present
+    apply: true
+    template: seaweed-fs-admin-secret.yml.j2
+  register: seaweed_fs_admin_secret_result
+  no_log: true
+
+- name: Apply SeaweedFS admin
+  kubernetes.core.k8s:
+    kubeconfig: "{{ seaweed_fs_kubeconfig }}"
+    namespace: "{{ seaweed_fs_namespace }}"
+    state: present
+    apply: true
+    template: seaweed-fs-admin.yml.j2
+    wait: "{{ seaweed_fs_wait }}"
+    wait_timeout: "{{ seaweed_fs_wait_timeout }}"
+  register: seaweed_fs_admin_result
+
+# Credentials are read from env at startup. If only the secret changed, the
+# pod was not rolled by the apply above, so roll it here.
+- name: Restart SeaweedFS admin to load changed credentials
+  kubernetes.core.k8s:
+    kubeconfig: "{{ seaweed_fs_kubeconfig }}"
+    namespace: "{{ seaweed_fs_namespace }}"
+    state: patched
+    api_version: apps/v1
+    kind: StatefulSet
+    name: "{{ seaweed_fs_admin_name }}"
+    definition:
+      spec:
+        template:
+          metadata:
+            annotations:
+              kubectl.kubernetes.io/restartedAt: "{{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}"
+    wait: "{{ seaweed_fs_wait }}"
+    wait_timeout: "{{ seaweed_fs_wait_timeout }}"
+  when:
+    - seaweed_fs_admin_secret_result is changed
+    - seaweed_fs_admin_result is not changed

@@ -1,0 +1,50 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Host directory for config, database and image storage.
+quay_dir: /opt/quay
+
+# Host port Quay is published on (Quay listens on 8080 inside the container).
+quay_port: 8080
+# Hostname clients use to reach the registry (docker login / push / pull).
+quay_server_hostname: "quay:8080"
+
+# Image tags are per architecture for this build. Use the tag that matches
+# the host CPU (the -arm64 suffix is for ARM hosts).
+quay_image: quay.io/projectquay/quay:3.17.6-arm64
+# Red Hat's Quay 3.17 deployment docs use PostgreSQL 15 and Redis 6.
+# Data created by an older PostgreSQL major version must be dumped and
+# restored before switching; PostgreSQL will not start on it.
+quay_postgres_image: docker.io/library/postgres:15
+quay_redis_image: docker.io/library/redis:6.2
+
+# Private Podman network; containers reach each other by name.
+quay_network: quay
+
+# Allow organisations to act as pull-through caches for upstream registries
+# (e.g. Docker Hub), usable as an RKE2 mirror through rke2/registries.
+quay_feature_proxy_cache: false
+
+# Users granted super user rights once they sign up in the UI.
+quay_super_users:
+  - admin
+
+# Required secrets. Keep them in ansible-vault.
+quay_db_user: quay
+quay_db_password: ""
+quay_redis_password: ""
+quay_database_secret_key: ""   # must never change after first start
+quay_secret_key: ""
+
+quay_wait_timeout: 300

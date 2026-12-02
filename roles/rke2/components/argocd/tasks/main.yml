@@ -1,0 +1,155 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+- name: Validate Argo CD settings
+  ansible.builtin.assert:
+    that:
+      - not (argocd_ingress_enabled | bool) or argocd_hostname | length > 0
+      - argocd_admin_password_bcrypt | length == 0 or argocd_admin_password_bcrypt is match('^\$2[aby]\$')
+    fail_msg: >-
+      Set argocd_hostname when argocd_ingress_enabled is true, and give
+      argocd_admin_password_bcrypt as a bcrypt hash ($2a$/$2b$/$2y$...), not plain text.
+    quiet: true
+
+- name: Create Argo CD namespace
+  kubernetes.core.k8s:
+    kubeconfig: "{{ argocd_kubeconfig }}"
+    state: present
+    api_version: v1
+    kind: Namespace
+    name: argocd
+
+# Server-side apply: the applicationsets CRD (~1.5 MB) is too large for
+# client-side apply's last-applied annotation.
+- name: Apply Argo CD {{ argocd_version }}
+  kubernetes.core.k8s:
+    kubeconfig: "{{ argocd_kubeconfig }}"
+    namespace: argocd
+    state: present
+    apply: true
+    server_side_apply:
+      field_manager: argocd-install
+      force_conflicts: true
+    src: "https://raw.githubusercontent.com/argoproj/argo-cd/{{ argocd_version }}/manifests/{{ 'ha/' if argocd_ha | bool else '' }}install.yaml"
+
+- name: Apply Argo CD settings and exposure
+  kubernetes.core.k8s:
+    kubeconfig: "{{ argocd_kubeconfig }}"
+    namespace: argocd
+    state: present
+    apply: true
+    server_side_apply:
+      field_manager: bigbang
+      force_conflicts: true
+    template: argocd-config.yml.j2
+  register: argocd_config_result
+
+- name: Remove the Argo CD ingress when disabled
+  kubernetes.core.k8s:
+    kubeconfig: "{{ argocd_kubeconfig }}"
+    state: absent
+    api_version: networking.k8s.io/v1
+    kind: Ingress
+    name: argocd-server
+    namespace: argocd
+  when: not (argocd_ingress_enabled | bool)
+
+# argocd-server reads argocd-cmd-params-cm (server.insecure) only at startup.
+- name: Restart argocd-server to load changed settings  # noqa: no-handler
+  kubernetes.core.k8s:
+    kubeconfig: "{{ argocd_kubeconfig }}"
+    state: patched
+    api_version: apps/v1
+    kind: Deployment
+    name: argocd-server
+    namespace: argocd
+    definition:
+      spec:
+        template:
+          metadata:
+            annotations:
+              kubectl.kubernetes.io/restartedAt: "{{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}"
+  when: argocd_config_result is changed
+
+# --- Admin password -----------------------------------------------------------
+
+- name: Read argocd-secret
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ argocd_kubeconfig }}"
+    api_version: v1
+    kind: Secret
+    name: argocd-secret
+    namespace: argocd
+  register: argocd_secret
+  when: argocd_admin_password_bcrypt | length > 0
+  no_log: true
+
+# Only written when the hash differs, so passwordMtime (which invalidates
+# existing sessions) changes only when the password does.
+- name: Set the Argo CD admin password
+  kubernetes.core.k8s:
+    kubeconfig: "{{ argocd_kubeconfig }}"
+    state: patched
+    api_version: v1
+    kind: Secret
+    name: argocd-secret
+    namespace: argocd
+    definition:
+      stringData:
+        admin.password: "{{ argocd_admin_password_bcrypt }}"
+        admin.passwordMtime: "{{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}"
+  when:
+    - argocd_admin_password_bcrypt | length > 0
+    - (argocd_secret.resources[0].data | default({})).get('admin.password', '') | b64decode != argocd_admin_password_bcrypt
+  no_log: true
+
+# The generated password no longer works once a custom one is set.
+- name: Remove the generated initial admin secret
+  kubernetes.core.k8s:
+    kubeconfig: "{{ argocd_kubeconfig }}"
+    state: absent
+    api_version: v1
+    kind: Secret
+    name: argocd-initial-admin-secret
+    namespace: argocd
+  when: argocd_admin_password_bcrypt | length > 0
+
+# --- Readiness ------------------------------------------------------------------
+
+- name: Wait for Argo CD deployments
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ argocd_kubeconfig }}"
+    kind: Deployment
+    name: "{{ item }}"
+    namespace: argocd
+    wait: true
+    wait_condition:
+      type: Available
+      status: "True"
+    wait_timeout: "{{ argocd_wait_timeout }}"
+  loop:
+    - argocd-server
+    - argocd-repo-server
+    - argocd-applicationset-controller
+    - argocd-dex-server
+    - argocd-notifications-controller
+
+- name: Wait for the Argo CD application controller
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ argocd_kubeconfig }}"
+    kind: StatefulSet
+    name: argocd-application-controller
+    namespace: argocd
+    wait: true
+    wait_timeout: "{{ argocd_wait_timeout }}"

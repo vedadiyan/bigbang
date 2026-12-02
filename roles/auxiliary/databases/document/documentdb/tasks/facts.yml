@@ -1,0 +1,54 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Topology facts and validation, included by main.yml (kept separate so it can
+# be tested on its own).
+
+# Every host records its own address first, so the others can look it up.
+- name: Work out the DocumentDB topology
+  ansible.builtin.set_fact:
+    _documentdb_address: "{{ database_address | default(ansible_host | default(inventory_hostname)) }}"
+    _documentdb_members: "{{ groups[documentdb_group][:1] if documentdb_mode == 'single' else groups[documentdb_group] }}"
+    _documentdb_primary_host: "{{ documentdb_primary if documentdb_primary | length > 0 else groups[documentdb_group][0] }}"
+    _documentdb_major: "{{ documentdb_postgres_major | int }}"
+
+- name: Work out DocumentDB paths and addresses
+  ansible.builtin.set_fact:
+    _documentdb_is_primary: "{{ inventory_hostname == _documentdb_primary_host }}"
+    _documentdb_standbys: "{{ _documentdb_members | reject('equalto', _documentdb_primary_host) | list }}"
+    _documentdb_member_addresses: "{{ _documentdb_members | map('extract', hostvars, '_documentdb_address') | list }}"
+    _documentdb_primary_address: "{{ hostvars[_documentdb_primary_host]._documentdb_address }}"
+    # The official image moved its volume and PGDATA in PostgreSQL 18.
+    _documentdb_mount: "{{ '/var/lib/postgresql' if _documentdb_major | int >= 18 else '/var/lib/postgresql/data' }}"
+    _documentdb_pgdata: "{{ '/var/lib/postgresql/' ~ _documentdb_major ~ '/docker' if _documentdb_major | int >= 18 else '/var/lib/postgresql/data' }}"
+    _documentdb_dir: "{{ databases_base_dir }}/documentdb"
+    _documentdb_slot: "{{ inventory_hostname | lower | regex_replace('[^a-z0-9_]', '_') }}"
+
+- name: Validate DocumentDB settings
+  ansible.builtin.assert:
+    that:
+      - documentdb_mode in ['single', 'cluster']
+      - documentdb_mode != 'single' or groups[documentdb_group] | length == 1
+      - documentdb_mode != 'cluster' or groups[documentdb_group] | length >= 2
+      - _documentdb_primary_host in groups[documentdb_group]
+      - documentdb_superuser_password | length > 0
+      - documentdb_mode != 'cluster' or documentdb_replication_password | length > 0
+      - "'\n' not in documentdb_superuser_password and '\n' not in documentdb_replication_password"
+      - "'shared_preload_libraries' not in documentdb_settings"
+    fail_msg: >-
+      documentdb_mode must be single (exactly one host in {{ documentdb_group }}) or cluster
+      (two or more hosts); documentdb_primary must be one of them; set
+      documentdb_superuser_password and, for cluster mode, documentdb_replication_password
+      (single line, ansible-vault recommended).
+    quiet: true

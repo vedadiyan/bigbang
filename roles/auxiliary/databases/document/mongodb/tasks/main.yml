@@ -1,0 +1,117 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Runs on every host in mongodb_group. Tasks run host by host in lockstep, so
+# every member is up before the replica set is initiated from the first one.
+
+- name: Work out the topology and validate settings
+  ansible.builtin.include_tasks: facts.yml
+
+- name: Open MongoDB ports
+  ansible.builtin.include_role:
+    name: auxiliary/databases/common
+    tasks_from: firewall
+  vars:
+    databases_ports: ["{{ mongodb_port }}"]
+
+- name: Create MongoDB directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.owner }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: "{{ _mongodb_dir }}", owner: "0", mode: "0755"}
+    - {path: "{{ _mongodb_dir }}/data", owner: "999", mode: "0750"}   # mongodb user in the image
+
+# mongod refuses a key file readable by anyone but its owner.
+- name: Write the replica set key file
+  ansible.builtin.copy:
+    dest: "{{ _mongodb_dir }}/keyfile"
+    content: "{{ mongodb_keyfile_content }}"
+    owner: "999"
+    group: "999"
+    mode: "0400"
+  register: _mongodb_keyfile
+  no_log: true
+
+# Only the first member gets the root credentials: the image's entrypoint
+# creates the user there before the replica set exists. The other members
+# start empty and receive the user (and all data) through initial sync.
+- name: Run MongoDB
+  containers.podman.podman_container:
+    name: "{{ mongodb_container_name }}"
+    image: "{{ mongodb_image }}:{{ mongodb_version }}"
+    state: started
+    restart_policy: always
+    network: host
+    env: >-
+      {{ {'MONGO_INITDB_ROOT_USERNAME': mongodb_root_username,
+          'MONGO_INITDB_ROOT_PASSWORD': mongodb_root_password} if _mongodb_is_first | bool else {} }}
+    volume:
+      - "{{ _mongodb_dir }}/data:/data/db:Z"
+      - "{{ _mongodb_dir }}/keyfile:/etc/mongo/keyfile:ro,Z"
+    command: >-
+      {{ ['mongod', '--replSet', mongodb_replica_set, '--keyFile', '/etc/mongo/keyfile',
+          '--bind_ip_all', '--port', mongodb_port | string]
+         + (['--wiredTigerCacheSizeGB', mongodb_cache_size_gb | string] if mongodb_cache_size_gb | string | length > 0 else [])
+         + mongodb_extra_args }}
+  register: _mongodb_container
+  no_log: true
+
+- name: Restart MongoDB to load a changed key file  # noqa: no-handler
+  ansible.builtin.command:
+    cmd: podman restart {{ mongodb_container_name }}
+  changed_when: true
+  when:
+    - _mongodb_keyfile is changed
+    - _mongodb_container is not changed
+
+# ping needs no authentication, so this works before the set is initiated.
+- name: Wait for mongod
+  ansible.builtin.command:
+    cmd: >-
+      podman exec {{ mongodb_container_name }} mongosh --quiet --port {{ mongodb_port }}
+      --eval "db.adminCommand({ ping: 1 }).ok"
+  register: _mongodb_ping
+  until: _mongodb_ping.stdout | trim == '1'
+  retries: 60
+  delay: 5
+  changed_when: false
+
+# Credentials are in the script, which goes to mongosh on stdin.
+- name: Initiate or extend the replica set
+  ansible.builtin.command:
+    cmd: podman exec -i {{ mongodb_container_name }} mongosh --quiet --port {{ mongodb_port }}
+    stdin: "{{ lookup('ansible.builtin.template', 'replica-set.js.j2') }}"
+  register: _mongodb_rs
+  changed_when: "'RESULT:unchanged' not in _mongodb_rs.stdout"
+  failed_when: _mongodb_rs.rc != 0 or 'RESULT:' not in _mongodb_rs.stdout
+  when: _mongodb_is_first | bool
+  no_log: true
+
+# hello needs no authentication either: wait until there is a primary and it
+# lists every member.
+- name: Wait for a primary with all members
+  ansible.builtin.command:
+    cmd: >-
+      podman exec {{ mongodb_container_name }} mongosh --quiet --port {{ mongodb_port }}
+      --eval "const h = db.hello(); print((h.primary ? 'primary ' : 'none ') + (h.hosts || []).length)"
+  register: _mongodb_hello
+  until: _mongodb_hello.stdout | trim == 'primary ' ~ (_mongodb_members | length)
+  retries: 60
+  delay: 5
+  changed_when: false
+  when: _mongodb_is_first | bool

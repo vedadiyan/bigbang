@@ -1,0 +1,68 @@
+{#
+  Copyright 2026 Pouya Vedadiyan. All rights reserved.
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+#}
+# Generated configuration; loki_settings is merged over it.
+auth_enabled: false
+analytics:
+  reporting_enabled: false
+server:
+  http_listen_port: {{ loki_http_port }}
+  grpc_listen_port: {{ loki_grpc_port }}
+  log_level: info
+common:
+  path_prefix: /loki
+  replication_factor: {{ 1 if loki_mode == 'single' else loki_replication_factor | int }}
+  ring:
+    instance_addr: {{ _loki_address | to_json }}
+    kvstore:
+      store: {{ 'inmemory' if loki_mode == 'single' else 'memberlist' }}
+  storage:
+{% if loki_object_store == 's3' %}
+    s3:
+      bucketnames: {{ loki_s3_bucket | to_json }}
+      region: {{ loki_s3_region | to_json }}
+{%   if loki_s3_endpoint | length > 0 %}
+      endpoint: {{ loki_s3_endpoint | to_json }}
+      s3forcepathstyle: true
+{%   endif %}
+      insecure: {{ loki_s3_insecure | bool | to_json }}
+      access_key_id: {{ loki_s3_access_key | to_json }}
+      secret_access_key: {{ loki_s3_secret_key | to_json }}
+{% else %}
+    filesystem:
+      chunks_directory: /loki/chunks
+      rules_directory: /loki/rules
+{% endif %}
+{% if loki_mode == 'cluster' %}
+memberlist:
+  bind_port: {{ loki_memberlist_port }}
+  advertise_addr: {{ _loki_address | to_json }}
+  join_members: {{ _loki_members | map('extract', hostvars, '_loki_address') | map('regex_replace', '$', ':' ~ loki_memberlist_port) | list | to_json }}
+{% endif %}
+schema_config:
+  configs:
+    - from: "2024-01-01"
+      store: tsdb
+      object_store: {{ loki_object_store }}
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+compactor:
+  working_directory: /loki/compactor
+  retention_enabled: true
+  delete_request_store: {{ loki_object_store }}
+limits_config:
+  retention_period: {{ loki_retention_period | to_json }}

@@ -1,0 +1,53 @@
+{#
+  Copyright 2026 Pouya Vedadiyan. All rights reserved.
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+#}
+{# Chart values are built as one dict and serialised once; longhorn_values_extra
+   is deep-merged on top. #}
+{# Longhorn 1.10+ configures the backup target under defaultBackupStore, not defaultSettings. #}
+{% set backup = {'defaultBackupStore': {'backupTarget': longhorn_backup_target, 'backupTargetCredentialSecret': longhorn_backup_target_secret}} if longhorn_backup_target | length > 0 else {} %}
+{% set ingress = {'enabled': true, 'ingressClassName': longhorn_ingress_class, 'host': longhorn_hostname, 'path': '/', 'pathType': 'Prefix'} if longhorn_hostname | length > 0 else {'enabled': false} %}
+{% set values = {
+     'persistence': {
+       'defaultClass': longhorn_default_storage_class | bool,
+       'defaultClassReplicaCount': longhorn_replica_count | int,
+       'reclaimPolicy': longhorn_reclaim_policy,
+       'defaultFsType': longhorn_fs_type,
+     },
+     'defaultSettings': {
+       'defaultDataPath': longhorn_data_path,
+       'storageMinimalAvailablePercentage': longhorn_minimal_available_percentage | int,
+     },
+     'ingress': ingress,
+   } | combine(backup) %}
+---
+# Installed by RKE2's helm-controller. The HelmChart lives in kube-system
+# (as in the RKE2 docs); the chart deploys into longhorn-system.
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: longhorn
+  namespace: kube-system
+spec:
+  repo: {{ longhorn_chart_repo }}
+  chart: longhorn
+  version: {{ longhorn_chart_version | to_json }}
+  targetNamespace: longhorn-system
+  createNamespace: true
+  timeout: {{ (longhorn_wait_timeout | string ~ 's') | to_json }}
+  # Don't uninstall/reinstall a release whose upgrade failed: for a storage
+  # system that would detach every volume and can delete its CRDs.
+  failurePolicy: abort
+  valuesContent: |-
+    {{ values | combine(longhorn_values_extra, recursive=true) | to_nice_yaml(indent=2) | indent(4) }}

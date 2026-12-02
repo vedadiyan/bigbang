@@ -1,0 +1,53 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Topology facts and validation, included by main.yml (kept separate so it can
+# be tested on its own).
+
+# Every host records its own address first, so the others can look it up.
+- name: Work out the RethinkDB topology
+  ansible.builtin.set_fact:
+    _rethinkdb_address: "{{ database_address | default(ansible_host | default(inventory_hostname)) }}"
+    _rethinkdb_members: "{{ groups[rethinkdb_group][:1] if rethinkdb_mode == 'single' else groups[rethinkdb_group] }}"
+    _rethinkdb_dir: "{{ databases_base_dir }}/rethinkdb"
+    # server names: letters, digits and underscores
+    _rethinkdb_server_name: "{{ inventory_hostname | regex_replace('[^A-Za-z0-9_]', '_') }}"
+
+- name: Work out RethinkDB peers
+  ansible.builtin.set_fact:
+    _rethinkdb_is_first: "{{ inventory_hostname == _rethinkdb_members[0] }}"
+    # every other member, so a joining server finds the cluster even if one is down
+    _rethinkdb_join: >-
+      {{ _rethinkdb_members
+         | reject('equalto', inventory_hostname)
+         | map('extract', hostvars, '_rethinkdb_address')
+         | map('regex_replace', '$', ':' ~ rethinkdb_cluster_port)
+         | list }}
+
+- name: Validate RethinkDB settings
+  ansible.builtin.assert:
+    that:
+      - rethinkdb_mode in ['single', 'cluster']
+      - rethinkdb_mode != 'single' or groups[rethinkdb_group] | length == 1
+      - rethinkdb_mode != 'cluster' or groups[rethinkdb_group] | length >= 2
+      - rethinkdb_admin_password | length > 0
+      - "'#' not in rethinkdb_admin_password"
+      - "'\n' not in rethinkdb_admin_password"
+      - rethinkdb_admin_password == rethinkdb_admin_password | trim
+    fail_msg: >-
+      rethinkdb_mode must be single (exactly one host in {{ rethinkdb_group }}) or
+      cluster (two or more hosts). Set rethinkdb_admin_password (ansible-vault): one
+      line, no "#" and no leading or trailing spaces, which RethinkDB's config file
+      would strip.
+    quiet: true

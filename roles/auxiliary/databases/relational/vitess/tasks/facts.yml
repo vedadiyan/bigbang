@@ -1,0 +1,69 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+- name: Work out the Vitess topology
+  ansible.builtin.set_fact:
+    _vitess_address: "{{ database_address | default(ansible_host | default(inventory_hostname)) }}"
+    _vitess_members: "{{ groups[vitess_group][:1] if vitess_mode == 'single' else groups[vitess_group] }}"
+    _vitess_dir: "{{ databases_base_dir }}/vitess"
+    _vitess_durability: "{{ vitess_durability_policy if vitess_durability_policy | length > 0 else ('none' if vitess_mode == 'single' else 'semi_sync') }}"
+    # One tablet slot per keyspace/shard, numbered in order.
+    _vitess_slots: >-
+      {%- set ns = namespace(items=[]) -%}
+      {%- for ks in vitess_keyspaces -%}{%- for shard in ks.shards -%}
+      {%- set ns.items = ns.items + [{'keyspace': ks.name, 'shard': shard, 'index': ns.items | length}] -%}
+      {%- endfor -%}{%- endfor -%}
+      {{ ns.items }}
+
+- name: Work out Vitess hosts and topology servers
+  ansible.builtin.set_fact:
+    _vitess_index: "{{ _vitess_members.index(inventory_hostname) if inventory_hostname in _vitess_members else 0 }}"
+    _vitess_is_first: "{{ inventory_hostname == _vitess_members[0] }}"
+    _vitess_runs_vtorc: "{{ inventory_hostname in _vitess_members[:3] }}"
+    # etcd client endpoints: explicit list, or every host of the etcd group.
+    _vitess_topo_servers: >-
+      {%- if vitess_topo_servers | length > 0 -%}
+      {{ vitess_topo_servers }}
+      {%- else -%}
+      {%- set ns = namespace(items=[]) -%}
+      {%- for h in groups[vitess_topo_group] | default([]) -%}
+      {%- set addr = hostvars[h].database_address | default(hostvars[h].ansible_host | default(h)) -%}
+      {%- set ns.items = ns.items + [('[' ~ addr ~ ']' if ':' in addr else addr) ~ ':' ~ (hostvars[h].etcd_client_port | default(2379))] -%}
+      {%- endfor -%}
+      {{ ns.items }}
+      {%- endif -%}
+
+- name: Validate Vitess settings
+  ansible.builtin.assert:
+    that:
+      - vitess_mode in ['single', 'cluster']
+      - vitess_mode != 'single' or groups[vitess_group] | length == 1
+      - vitess_mode != 'cluster' or groups[vitess_group] | length >= 2
+      - _vitess_topo_servers | length > 0
+      - vitess_keyspaces | length > 0
+      - _vitess_slots | length <= 99
+      - vitess_mysql_users | length > 0
+      - vitess_mysql_users | rejectattr('password', 'defined') | list | length == 0
+      - vitess_repl_password | length > 0
+      - "'\\'' not in vitess_repl_password and '\\\\' not in vitess_repl_password"
+      - vitess_backup_storage in ['file', 's3']
+      - vitess_backup_storage != 's3' or vitess_backup_s3_bucket | length > 0
+      - _vitess_durability in ['none', 'semi_sync', 'cross_cell']
+    fail_msg: >-
+      vitess_mode must be single (exactly one host in {{ vitess_group }}) or cluster (two
+      or more hosts). Vitess needs etcd: put hosts in [{{ vitess_topo_group }}] (role
+      auxiliary/databases/key-value/etcd) or set vitess_topo_servers. Define at least one
+      keyspace (at most 99 shards in total), vitess_mysql_users with passwords, and
+      vitess_repl_password (no quotes or backslashes). With s3 backups, set the bucket.
+    quiet: true

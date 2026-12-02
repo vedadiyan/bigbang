@@ -1,0 +1,140 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Runs on every host in valkey_group. Tasks run host by host in lockstep, so
+# every node is up before the cluster is created from the first one.
+
+- name: Work out the topology and validate settings
+  ansible.builtin.include_tasks: facts.yml
+
+- name: Open Valkey ports
+  ansible.builtin.include_role:
+    name: auxiliary/databases/common
+    tasks_from: firewall
+  vars:
+    databases_ports: "{{ [valkey_port] + ([valkey_port | int + 10000] if valkey_mode == 'cluster' else []) }}"
+
+- name: Create Valkey directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.owner }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: "{{ _valkey_dir }}", owner: "0", mode: "0755"}
+    - {path: "{{ _valkey_dir }}/data", owner: "999", mode: "0750"}   # valkey user in the image
+    - {path: "{{ _valkey_dir }}/conf", owner: "999", mode: "0750"}
+
+# Holds the password: readable by the valkey user (uid 999) only.
+- name: Write valkey.conf
+  ansible.builtin.template:
+    src: valkey.conf.j2
+    dest: "{{ _valkey_dir }}/conf/valkey.conf"
+    owner: "999"
+    group: "999"
+    mode: "0600"
+  register: _valkey_conf
+  no_log: true
+
+# The image's entrypoint hands /data to the valkey user (uid 999) on start.
+- name: Run Valkey
+  containers.podman.podman_container:
+    name: "{{ valkey_container_name }}"
+    image: "{{ valkey_image }}:{{ valkey_version }}"
+    state: started
+    restart_policy: always
+    network: host
+    volume:
+      - "{{ _valkey_dir }}/data:/data:Z"
+      - "{{ _valkey_dir }}/conf:/usr/local/etc/valkey:ro,Z"
+    command: ["valkey-server", "/usr/local/etc/valkey/valkey.conf"]
+  register: _valkey_container
+
+# Valkey reads valkey.conf only at startup.
+- name: Restart Valkey to load the changed configuration  # noqa: no-handler
+  ansible.builtin.command:
+    cmd: podman restart {{ valkey_container_name }}
+  changed_when: true
+  when:
+    - _valkey_conf is changed
+    - _valkey_container is not changed
+
+# VALKEYCLI_AUTH is passed by name, so podman takes its value from the
+# environment below and the password never appears on a command line.
+- name: Wait for Valkey
+  ansible.builtin.command:
+    cmd: podman exec -e VALKEYCLI_AUTH {{ valkey_container_name }} valkey-cli -p {{ valkey_port }} ping
+  environment:
+    VALKEYCLI_AUTH: "{{ valkey_password }}"
+  register: _valkey_ping
+  until: _valkey_ping.stdout | trim == 'PONG'
+  retries: 60
+  delay: 2
+  changed_when: false
+
+# --- Valkey Cluster ------------------------------------------------------------------
+
+- name: Read the cluster state on the first node
+  ansible.builtin.command:
+    cmd: podman exec -e VALKEYCLI_AUTH {{ valkey_container_name }} valkey-cli -p {{ valkey_port }} cluster info
+  environment:
+    VALKEYCLI_AUTH: "{{ valkey_password }}"
+  register: _valkey_cluster_info
+  changed_when: false
+  when:
+    - valkey_mode == 'cluster'
+    - _valkey_is_first | bool
+
+# A node that only knows itself has never been part of a cluster.
+- name: Create the Valkey Cluster
+  ansible.builtin.command:
+    cmd: >-
+      podman exec -e VALKEYCLI_AUTH {{ valkey_container_name }}
+      valkey-cli --cluster create {{ _valkey_endpoints | join(' ') }}
+      --cluster-replicas {{ valkey_cluster_replicas }} --cluster-yes
+  environment:
+    VALKEYCLI_AUTH: "{{ valkey_password }}"
+  when:
+    - valkey_mode == 'cluster'
+    - _valkey_is_first | bool
+    - (_valkey_cluster_info.stdout | regex_search('cluster_known_nodes:(\d+)', '\1') | first | int) == 1
+  changed_when: true
+
+- name: Wait for the cluster to report ok
+  ansible.builtin.command:
+    cmd: podman exec -e VALKEYCLI_AUTH {{ valkey_container_name }} valkey-cli -p {{ valkey_port }} cluster info
+  environment:
+    VALKEYCLI_AUTH: "{{ valkey_password }}"
+  register: _valkey_cluster_state
+  until: "'cluster_state:ok' in _valkey_cluster_state.stdout"
+  retries: 60
+  delay: 2
+  changed_when: false
+  when:
+    - valkey_mode == 'cluster'
+    - _valkey_is_first | bool
+
+# New hosts added to the group later are not joined automatically (that also
+# needs resharding); see the README.
+- name: Warn about hosts that are not in the cluster
+  ansible.builtin.debug:
+    msg: >-
+      The cluster knows {{ _valkey_cluster_state.stdout | regex_search('cluster_known_nodes:(\d+)', '\1') | first }}
+      nodes but {{ valkey_group }} has {{ _valkey_members | length }} hosts. Add the new
+      ones with valkey-cli --cluster add-node and rebalance (see README).
+  when:
+    - valkey_mode == 'cluster'
+    - _valkey_is_first | bool
+    - (_valkey_cluster_state.stdout | regex_search('cluster_known_nodes:(\d+)', '\1') | first | int) != _valkey_members | length

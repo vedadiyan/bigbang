@@ -1,0 +1,41 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# MongoDB in Podman, off the Kubernetes cluster. Always a replica set, so
+# transactions and change streams work in both modes.
+#   single:  one-member replica set (the only host in the group)
+#   cluster: replica set across all hosts in the group (odd number, 3+)
+mongodb_mode: single
+mongodb_group: mongodb
+
+mongodb_image: docker.io/library/mongo
+mongodb_version: "9.0.8"
+mongodb_container_name: mongodb
+mongodb_port: 27017
+mongodb_replica_set: rs0
+
+# Required. Root user, created on the first member and replicated to the rest.
+mongodb_root_username: root
+mongodb_root_password: ""
+
+# Required. Shared secret the members authenticate each other with:
+# 6-1024 base64 characters, identical on every member, e.g.
+#   openssl rand -base64 756 | tr -d '\n'
+mongodb_keyfile_content: ""
+
+# WiredTiger cache in GB, e.g. 4. "" = MongoDB's default (50% of RAM - 1 GB).
+mongodb_cache_size_gb: ""
+
+# Extra mongod arguments.
+mongodb_extra_args: []

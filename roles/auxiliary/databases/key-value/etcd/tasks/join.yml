@@ -1,0 +1,80 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Runs once per new member, in order; delegates to the first existing member
+# and to the new host.
+- name: Register the new member with the cluster - {{ _etcd_new_member }}
+  ansible.builtin.command:
+    cmd: >-
+      podman exec {{ etcd_container_name }} /usr/local/bin/etcdctl
+      --endpoints http://127.0.0.1:{{ etcd_client_port }}
+      member add {{ hostvars[_etcd_new_member]._etcd_name }}
+      --peer-urls {{ hostvars[_etcd_new_member]._etcd_peer_url }}
+  delegate_to: "{{ _etcd_existing[0] }}"
+  register: _etcd_member_add
+  changed_when: true
+  failed_when:
+    - _etcd_member_add.rc != 0
+    - "'already exists' not in _etcd_member_add.stderr"
+
+- name: Write the configuration on the new member - {{ _etcd_new_member }}
+  ansible.builtin.template:
+    src: etcd.conf.yml.j2
+    dest: "{{ hostvars[_etcd_new_member]._etcd_dir }}/conf/etcd.conf.yml"
+    owner: root
+    group: root
+    mode: "0600"
+  vars:
+    _etcd_name: "{{ hostvars[_etcd_new_member]._etcd_name }}"
+    _etcd_peer_url: "{{ hostvars[_etcd_new_member]._etcd_peer_url }}"
+    _etcd_client_url: "{{ hostvars[_etcd_new_member]._etcd_client_url }}"
+    _etcd_bootstrap: false
+    _etcd_joining: true
+    # Existing members plus those joined so far, including this one: etcd
+    # rejects a joining member whose list differs from the current membership.
+    _etcd_initial_cluster: >-
+      {%- set ns = namespace(items=[]) -%}
+      {%- for h in _etcd_members -%}
+      {%- if h in _etcd_existing or (hostvars[h]._etcd_joining | bool
+            and _etcd_members.index(h) <= _etcd_members.index(_etcd_new_member)) -%}
+      {%- set ns.items = ns.items + [hostvars[h]._etcd_name ~ '=' ~ hostvars[h]._etcd_peer_url] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ ns.items | join(',') }}
+  delegate_to: "{{ _etcd_new_member }}"
+
+- name: Start etcd on the new member - {{ _etcd_new_member }}
+  containers.podman.podman_container:
+    name: "{{ etcd_container_name }}"
+    image: "{{ etcd_image }}:{{ etcd_version }}"
+    state: started
+    restart_policy: always
+    network: host
+    volume:
+      - "{{ hostvars[_etcd_new_member]._etcd_dir }}/data:/var/lib/etcd:Z"
+      - "{{ hostvars[_etcd_new_member]._etcd_dir }}/conf:/etc/etcd:ro,Z"
+    command: ["/usr/local/bin/etcd", "--config-file", "/etc/etcd/etcd.conf.yml"]
+  delegate_to: "{{ _etcd_new_member }}"
+
+- name: Wait for the new member to join - {{ _etcd_new_member }}
+  ansible.builtin.command:
+    cmd: >-
+      podman exec {{ etcd_container_name }} /usr/local/bin/etcdctl
+      --endpoints http://127.0.0.1:{{ etcd_client_port }} endpoint health
+  delegate_to: "{{ _etcd_new_member }}"
+  register: _etcd_join_health
+  until: _etcd_join_health.rc == 0
+  retries: 60
+  delay: 2
+  changed_when: false

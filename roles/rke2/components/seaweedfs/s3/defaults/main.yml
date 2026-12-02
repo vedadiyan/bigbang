@@ -1,0 +1,33 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+seaweed_fs_s3_name: seaweed-fs-s3
+seaweed_fs_s3_service_name: seaweed-fs-s3-service
+seaweed_fs_s3_replicas: 2
+seaweed_fs_s3_port: 8333
+seaweed_fs_s3_service_type: ClusterIP
+seaweed_fs_s3_service_annotations: {}
+# s3.json identities. Empty = no static identities (anonymous access unless
+# identities are managed in the filer, e.g. via `weed shell` s3.configure).
+# Example:
+# seaweed_fs_s3_config:
+#   identities:
+#     - name: admin
+#       credentials:
+#         - accessKey: CHANGE_ME         # keep real keys in ansible-vault
+#           secretKey: CHANGE_ME
+#       actions: [Admin, Read, List, Tagging, Write]
+seaweed_fs_s3_config: {}
+seaweed_fs_s3_extra_args: []
+seaweed_fs_s3_resources: {}

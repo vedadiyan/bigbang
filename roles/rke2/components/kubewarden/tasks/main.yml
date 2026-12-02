@@ -1,0 +1,70 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+- name: Validate Kubewarden settings
+  ansible.builtin.assert:
+    that:
+      - kubewarden_policy_mode in ['monitor', 'protect']
+      - not (kubewarden_recommended_policies_enabled | bool) or kubewarden_policy_server_enabled | bool
+    fail_msg: >-
+      kubewarden_policy_mode must be monitor or protect, and the recommended
+      policies need the default policy server.
+    quiet: true
+
+- name: Apply Kubewarden HelmChart
+  kubernetes.core.k8s:
+    kubeconfig: "{{ kubewarden_kubeconfig }}"
+    state: present
+    apply: true
+    template: kubewarden-helmchart.yml.j2
+
+# --- Readiness ------------------------------------------------------------------
+# helm-controller installs the chart asynchronously, and the controller then
+# creates the policy server, so poll until each exists and is ready.
+
+- name: Wait for the Kubewarden controller
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ kubewarden_kubeconfig }}"
+    kind: Deployment
+    namespace: "{{ kubewarden_namespace }}"
+    label_selectors:
+      - app.kubernetes.io/instance={{ kubewarden_release }}
+      - app.kubernetes.io/component=controller
+    wait: true
+    wait_condition:
+      type: Available
+      status: "True"
+    wait_timeout: 60
+  register: kubewarden_controller
+  until: kubewarden_controller.resources | length > 0
+  retries: "{{ (kubewarden_wait_timeout | int / 15) | int }}"
+  delay: 15
+
+# The controller names it policy-server-<PolicyServer name>; the chart's is "default".
+- name: Wait for the default policy server
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ kubewarden_kubeconfig }}"
+    kind: Deployment
+    name: policy-server-default
+    namespace: "{{ kubewarden_namespace }}"
+    wait: true
+    wait_condition:
+      type: Available
+      status: "True"
+    wait_timeout: 60
+  register: kubewarden_policy_server
+  until: kubewarden_policy_server.resources | length > 0
+  retries: "{{ (kubewarden_wait_timeout | int / 15) | int }}"
+  delay: 15
+  when: kubewarden_policy_server_enabled | bool

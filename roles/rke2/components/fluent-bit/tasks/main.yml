@@ -1,0 +1,56 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+- name: Work out the Loki endpoint
+  ansible.builtin.set_fact:
+    _fluent_bit_loki_host: >-
+      {{ fluent_bit_loki_host if fluent_bit_loki_host | length > 0 else
+         (hostvars[groups[fluent_bit_loki_group][0]].auxiliary_address
+          | default(hostvars[groups[fluent_bit_loki_group][0]].database_address
+          | default(hostvars[groups[fluent_bit_loki_group][0]].ansible_host
+          | default(groups[fluent_bit_loki_group][0]))))
+         if groups[fluent_bit_loki_group] | default([]) | length > 0 else '' }}
+
+- name: Validate Fluent Bit settings
+  ansible.builtin.assert:
+    that:
+      - _fluent_bit_loki_host | length > 0
+    fail_msg: >-
+      Fluent Bit needs a Loki endpoint: put hosts in [{{ fluent_bit_loki_group }}] (role
+      auxiliary/observability/loki) or set fluent_bit_loki_host.
+    quiet: true
+
+- name: Apply the Fluent Bit HelmChart
+  kubernetes.core.k8s:
+    kubeconfig: "{{ fluent_bit_kubeconfig }}"
+    state: present
+    apply: true
+    template: fluent-bit-helmchart.yml.j2
+
+- name: Wait for the Fluent Bit DaemonSet
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ fluent_bit_kubeconfig }}"
+    kind: DaemonSet
+    namespace: "{{ fluent_bit_namespace }}"
+    name: "{{ fluent_bit_release }}"
+  register: _fluent_bit_ds
+  until: >-
+    _fluent_bit_ds.resources | length > 0
+    and (_fluent_bit_ds.resources[0].status.desiredNumberScheduled | default(0)) > 0
+    and (_fluent_bit_ds.resources[0].status.numberReady | default(0))
+        == _fluent_bit_ds.resources[0].status.desiredNumberScheduled
+    and (_fluent_bit_ds.resources[0].status.updatedNumberScheduled | default(0))
+        == _fluent_bit_ds.resources[0].status.desiredNumberScheduled
+  retries: "{{ (fluent_bit_wait_timeout | int / 10) | int }}"
+  delay: 10

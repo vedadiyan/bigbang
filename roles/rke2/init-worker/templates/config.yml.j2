@@ -1,0 +1,23 @@
+{#
+  Copyright 2026 Pouya Vedadiyan. All rights reserved.
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+#}
+{% set node_name = {'node-name': rke2_worker_node_name} if rke2_worker_node_name | length > 0 else {} %}
+{% set labels = {'node-label': rke2_worker_node_labels} if rke2_worker_node_labels | length > 0 else {} %}
+{% set taints = {'node-taint': rke2_worker_node_taints} if rke2_worker_node_taints | length > 0 else {} %}
+{% set metrics = {'kube-proxy-arg': ['metrics-bind-address=0.0.0.0:10249']} if rke2_expose_control_plane_metrics | bool else {} %}
+{% set config = {'server': 'https://' ~ rke2_domain ~ ':' ~ rke2_supervisor_port, 'token': rke2_token}
+                | combine(node_name, labels, taints, metrics, rke2_worker_config_extra) %}
+# Managed by Ansible (rke2/init-worker). Local edits are overwritten.
+{{ config | to_nice_yaml(indent=2) }}

@@ -1,0 +1,300 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+- name: Work out the topology and validate settings
+  ansible.builtin.include_tasks: facts.yml
+
+- name: Open Vitess ports
+  ansible.builtin.include_role:
+    name: auxiliary/databases/common
+    tasks_from: firewall
+  vars:
+    databases_ports: >-
+      {{ [vitess_vtgate_mysql_port, vitess_vtgate_port, vitess_vtgate_grpc_port]
+         + ([vitess_vtctld_port, vitess_vtctld_grpc_port] if _vitess_is_first | bool else [])
+         + ([vitess_vtorc_port] if _vitess_runs_vtorc | bool else [])
+         + (_vitess_slots | map(attribute='index') | map('int') | map('add', vitess_tablet_port_base | int) | list)
+         + (_vitess_slots | map(attribute='index') | map('int') | map('add', vitess_tablet_grpc_port_base | int) | list)
+         + (_vitess_slots | map(attribute='index') | map('int') | map('add', vitess_tablet_mysql_port_base | int) | list) }}
+
+- name: Pull the Vitess image
+  containers.podman.podman_image:
+    name: "{{ vitess_image }}:{{ vitess_version }}"
+
+# The image creates the vitess user as a system account, so its uid is not
+# fixed; ask the image.
+- name: Find the vitess user's uid in the image
+  ansible.builtin.command:
+    cmd: podman run --rm --entrypoint /usr/bin/id {{ vitess_image }}:{{ vitess_version }} -u vitess
+  register: _vitess_uid_cmd
+  changed_when: false
+
+- name: Create Vitess directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ _vitess_uid_cmd.stdout | trim }}"
+    group: "{{ _vitess_uid_cmd.stdout | trim }}"
+    mode: "0700"
+  loop:
+    - "{{ _vitess_dir }}"
+    - "{{ _vitess_dir }}/vtdataroot"
+    - "{{ _vitess_dir }}/secrets"
+
+# Vitess's default init_db.sql creates vt_repl@'%' without a password; this
+# copy sets one. Read by mysqlctld only when it initialises a tablet's MySQL.
+- name: Write the secret files
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "{{ _vitess_dir }}/secrets/{{ item }}"
+    owner: "{{ _vitess_uid_cmd.stdout | trim }}"
+    group: "{{ _vitess_uid_cmd.stdout | trim }}"
+    mode: "0600"
+  loop:
+    - init_db.sql
+    - db_credentials.json
+    - vtgate_users.json
+  register: _vitess_secrets
+  no_log: true
+
+- name: Work out common arguments
+  ansible.builtin.set_fact:
+    _vitess_topo_args:
+      - --topo-implementation=etcd2
+      - --topo-global-server-address={{ _vitess_topo_servers | join(',') }}
+      - --topo-global-root={{ vitess_topo_global_root }}
+    _vitess_backup_args: >-
+      {{ ['--backup-storage-implementation=file', '--file-backup-storage-root=/vt/vtdataroot/backups']
+         if vitess_backup_storage == 'file' else
+         ['--backup-storage-implementation=s3',
+          '--s3-backup-storage-bucket=' ~ vitess_backup_s3_bucket,
+          '--s3-backup-aws-region=' ~ vitess_backup_s3_region,
+          '--s3-backup-force-path-style']
+         + (['--s3-backup-aws-endpoint=' ~ vitess_backup_s3_endpoint] if vitess_backup_s3_endpoint | length > 0 else []) }}
+    _vitess_env: >-
+      {{ {'AWS_ACCESS_KEY_ID': vitess_backup_s3_access_key, 'AWS_SECRET_ACCESS_KEY': vitess_backup_s3_secret_key}
+         if vitess_backup_storage == 's3' else {} }}
+    _vitess_volumes:
+      - "{{ _vitess_dir }}/vtdataroot:/vt/vtdataroot:z"
+      - "{{ _vitess_dir }}/secrets:/vt/secrets:ro,z"
+  no_log: true
+
+# vtctld: administration API (first host)
+- name: Run vtctld
+  containers.podman.podman_container:
+    name: vitess-vtctld
+    image: "{{ vitess_image }}:{{ vitess_version }}"
+    state: started
+    restart_policy: always
+    network: host
+    env: "{{ _vitess_env }}"
+    volume: "{{ _vitess_volumes }}"
+    command: >-
+      {{ ['vtctld'] + _vitess_topo_args + _vitess_backup_args
+         + ['--service-map=grpc-vtctl,grpc-vtctld',
+            '--port=' ~ vitess_vtctld_port,
+            '--grpc-port=' ~ vitess_vtctld_grpc_port,
+            '--log-format=text'] }}
+  when: _vitess_is_first | bool
+  no_log: true
+
+- name: Wait for vtctld
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ vitess_vtctld_port }}/debug/status"
+  register: _vitess_vtctld_status
+  until: _vitess_vtctld_status.status == 200
+  retries: 60
+  delay: 2
+  when: _vitess_is_first | bool
+
+- name: Register the cell in the topology
+  ansible.builtin.shell:
+    cmd: >-
+      podman exec vitess-vtctld vtctldclient --server localhost:{{ vitess_vtctld_grpc_port }}
+      GetCellInfo {{ vitess_cell }} >/dev/null 2>&1 && echo exists ||
+      podman exec vitess-vtctld vtctldclient --server localhost:{{ vitess_vtctld_grpc_port }}
+      AddCellInfo --root /vitess/{{ vitess_cell }}
+      --server-address {{ _vitess_topo_servers | join(',') }} {{ vitess_cell }}
+  register: _vitess_cell
+  changed_when: "'exists' not in _vitess_cell.stdout"
+  when: _vitess_is_first | bool
+
+- name: Create keyspaces and set their durability policy
+  ansible.builtin.shell:
+    cmd: >-
+      if podman exec vitess-vtctld vtctldclient --server localhost:{{ vitess_vtctld_grpc_port }}
+      GetKeyspace {{ item.name }} >/dev/null 2>&1; then
+      podman exec vitess-vtctld vtctldclient --server localhost:{{ vitess_vtctld_grpc_port }}
+      SetKeyspaceDurabilityPolicy --durability-policy={{ _vitess_durability }} {{ item.name }} >/dev/null && echo exists;
+      else
+      podman exec vitess-vtctld vtctldclient --server localhost:{{ vitess_vtctld_grpc_port }}
+      CreateKeyspace --durability-policy={{ _vitess_durability }} {{ item.name }};
+      fi
+  loop: "{{ vitess_keyspaces }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: _vitess_keyspace
+  changed_when: "'exists' not in _vitess_keyspace.stdout"
+  when: _vitess_is_first | bool
+
+# Tablets: one MySQL (mysqlctld) and one vttablet per keyspace/shard per host
+- name: Run MySQL for each tablet
+  containers.podman.podman_container:
+    name: "vitess-mysql-{{ _uid }}"
+    image: "{{ vitess_image }}:{{ vitess_version }}"
+    state: started
+    restart_policy: always
+    network: host
+    volume: "{{ _vitess_volumes }}"
+    command:
+      - mysqlctld
+      - --tablet-uid={{ _uid }}
+      - --mysql-port={{ vitess_tablet_mysql_port_base | int + item.index | int }}
+      - --socket-file=/vt/vtdataroot/mysqlctl-{{ _uid }}.sock
+      - --init-db-sql-file=/vt/secrets/init_db.sql
+      - --log-format=text
+  vars:
+    _uid: "{{ (_vitess_index | int + 1) * 100 + item.index | int }}"
+  loop: "{{ _vitess_slots }}"
+  loop_control:
+    label: "{{ item.keyspace }}/{{ item.shard }}"
+
+- name: Run vttablet for each tablet
+  containers.podman.podman_container:
+    name: "vitess-vttablet-{{ _uid }}"
+    image: "{{ vitess_image }}:{{ vitess_version }}"
+    state: started
+    restart_policy: always
+    network: host
+    env: "{{ _vitess_env }}"
+    volume: "{{ _vitess_volumes }}"
+    command: >-
+      {{ ['vttablet'] + _vitess_topo_args + _vitess_backup_args
+         + ['--tablet-path=' ~ vitess_cell ~ '-' ~ ('%010d' | format(_uid | int)),
+            '--tablet-hostname=' ~ _vitess_address,
+            '--init-keyspace=' ~ item.keyspace,
+            '--init-shard=' ~ item.shard,
+            '--init-tablet-type=replica',
+            '--port=' ~ (vitess_tablet_port_base | int + item.index | int),
+            '--grpc-port=' ~ (vitess_tablet_grpc_port_base | int + item.index | int),
+            '--mysqlctl-socket=/vt/vtdataroot/mysqlctl-' ~ _uid ~ '.sock',
+            '--db-credentials-server=file',
+            '--db-credentials-file=/vt/secrets/db_credentials.json',
+            '--service-map=grpc-queryservice,grpc-tabletmanager,grpc-updatestream',
+            '--health-check-interval=5s',
+            '--heartbeat-on-demand-duration=5s',
+            '--log-format=text']
+         + (['--restore-from-backup'] if vitess_backup_storage == 's3' else [])
+         + vitess_vttablet_extra_args }}
+  vars:
+    _uid: "{{ (_vitess_index | int + 1) * 100 + item.index | int }}"
+  loop: "{{ _vitess_slots }}"
+  loop_control:
+    label: "{{ item.keyspace }}/{{ item.shard }}"
+  register: _vitess_tablets
+  no_log: true
+
+- name: Restart vttablets to load changed credentials  # noqa: no-handler
+  ansible.builtin.command:
+    cmd: podman restart vitess-vttablet-{{ (_vitess_index | int + 1) * 100 + item.index | int }}
+  loop: "{{ _vitess_slots }}"
+  loop_control:
+    label: "{{ item.keyspace }}/{{ item.shard }}"
+  changed_when: true
+  when:
+    - _vitess_secrets.results[1] is changed
+    - _vitess_tablets is not changed
+
+- name: Wait for the tablets
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ vitess_tablet_port_base | int + item.index | int }}/debug/status"
+  register: _vitess_tablet_status
+  until: _vitess_tablet_status.status == 200
+  retries: 90
+  delay: 2
+  loop: "{{ _vitess_slots }}"
+  loop_control:
+    label: "{{ item.keyspace }}/{{ item.shard }}"
+
+# VTOrc: elects a primary for each new shard and repairs replication
+- name: Run VTOrc
+  containers.podman.podman_container:
+    name: vitess-vtorc
+    image: "{{ vitess_image }}:{{ vitess_version }}"
+    state: started
+    restart_policy: always
+    network: host
+    volume: "{{ _vitess_volumes }}"
+    command: >-
+      {{ ['vtorc'] + _vitess_topo_args
+         + ['--cell=' ~ vitess_cell, '--port=' ~ vitess_vtorc_port, '--log-format=text'] }}
+  when: _vitess_runs_vtorc | bool
+
+- name: Wait until every shard has a primary
+  ansible.builtin.command:
+    cmd: >-
+      podman exec vitess-vtctld vtctldclient --server localhost:{{ vitess_vtctld_grpc_port }}
+      GetShard {{ item.keyspace }}/{{ item.shard }}
+  register: _vitess_shard
+  until: >-
+    _vitess_shard.rc == 0
+    and ((_vitess_shard.stdout | from_json).shard.primary_alias | default(none)) is not none
+  retries: 90
+  delay: 2
+  changed_when: false
+  loop: "{{ _vitess_slots }}"
+  loop_control:
+    label: "{{ item.keyspace }}/{{ item.shard }}"
+  when: _vitess_is_first | bool
+
+# VTGate: the MySQL-compatible endpoint for applications (every host)
+- name: Run VTGate
+  containers.podman.podman_container:
+    name: vitess-vtgate
+    image: "{{ vitess_image }}:{{ vitess_version }}"
+    state: started
+    restart_policy: always
+    network: host
+    volume: "{{ _vitess_volumes }}"
+    command: >-
+      {{ ['vtgate'] + _vitess_topo_args
+         + ['--cell=' ~ vitess_cell,
+            '--cells-to-watch=' ~ vitess_cell,
+            '--tablet-types-to-wait=PRIMARY,REPLICA',
+            '--port=' ~ vitess_vtgate_port,
+            '--grpc-port=' ~ vitess_vtgate_grpc_port,
+            '--mysql-server-port=' ~ vitess_vtgate_mysql_port,
+            '--mysql-auth-server-impl=static',
+            '--mysql-auth-server-static-file=/vt/secrets/vtgate_users.json',
+            '--service-map=grpc-vtgateservice',
+            '--enable-buffer',
+            '--log-format=text']
+         + vitess_vtgate_extra_args }}
+  register: _vitess_vtgate
+
+- name: Restart VTGate to load changed users  # noqa: no-handler
+  ansible.builtin.command:
+    cmd: podman restart vitess-vtgate
+  changed_when: true
+  when:
+    - _vitess_secrets.results[2] is changed
+    - _vitess_vtgate is not changed
+
+- name: Wait for VTGate
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ vitess_vtgate_port }}/debug/status"
+  register: _vitess_vtgate_status
+  until: _vitess_vtgate_status.status == 200
+  retries: 60
+  delay: 2

@@ -1,0 +1,247 @@
+{#
+  Copyright 2026 Pouya Vedadiyan. All rights reserved.
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+#}
+{% set routes %}{% for i in range(nats_replicas | int) %}    nats://{{ nats_name }}-{{ i }}.{{ nats_headless_service_name }}:{{ nats_cluster_port }}{{ '' if loop.last else '\n' }}{% endfor %}{% endset %}
+{# nats.conf is rendered once here: it goes into the ConfigMap, and its hash
+   into the pod annotations so a config change rolls the servers. It holds no
+   secrets; credentials come from the environment (Secret). #}
+{% set nats_conf %}
+server_name: $SERVER_NAME
+pid_file: /var/run/nats/nats.pid
+lame_duck_grace_period: {{ nats_lame_duck_grace_period | to_json }}
+lame_duck_duration: {{ nats_lame_duck_duration | to_json }}
+
+port: {{ nats_client_port }}
+http_port: {{ nats_monitor_port }}
+{% if nats_replicas | int > 1 %}
+
+cluster {
+  name: {{ nats_name }}
+  port: {{ nats_cluster_port }}
+  routes: [
+{{ routes }}
+  ]
+}
+{% endif %}
+{% if nats_jetstream_enabled | bool %}
+
+jetstream {
+  store_dir: /data
+  max_file_store: {{ nats_jetstream_volume_size }}
+  max_memory_store: {{ nats_jetstream_max_memory }}
+}
+{% endif %}
+{% if nats_auth_enabled | bool %}
+
+authorization {
+  user: $NATS_USER
+  password: $NATS_PASSWORD
+}
+{% endif %}
+{% if nats_extra_config | length > 0 %}
+
+{{ nats_extra_config }}
+{% endif %}
+{% endset %}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ nats_name }}-config
+  labels:
+    app: {{ nats_name }}
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: nats
+data:
+  nats.conf: {{ nats_conf | to_json }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ nats_headless_service_name }}
+  labels:
+    app: {{ nats_name }}
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: nats
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app: {{ nats_name }}
+  ports:
+    - name: client
+      port: {{ nats_client_port }}
+      targetPort: client
+    - name: cluster
+      port: {{ nats_cluster_port }}
+      targetPort: cluster
+    - name: monitor
+      port: {{ nats_monitor_port }}
+      targetPort: monitor
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ nats_service_name }}
+  labels:
+    app: {{ nats_name }}
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: nats
+  annotations: {{ nats_service_annotations | to_json }}
+spec:
+  type: {{ nats_service_type }}
+  selector:
+    app: {{ nats_name }}
+  ports:
+    - name: client
+      port: {{ nats_client_port }}
+      targetPort: client
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ nats_name }}
+  labels:
+    app: {{ nats_name }}
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: nats
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: {{ nats_name }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ nats_name }}
+  labels:
+    app: {{ nats_name }}
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: nats
+spec:
+  serviceName: {{ nats_headless_service_name }}
+  replicas: {{ nats_replicas }}
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app: {{ nats_name }}
+  template:
+    metadata:
+      labels:
+        app: {{ nats_name }}
+        app.kubernetes.io/component: server
+        app.kubernetes.io/part-of: nats
+      annotations:
+        checksum/config: {{ nats_conf | hash('sha256') }}
+    spec:
+      enableServiceLinks: false
+      # lame duck grace period + duration + shutdown overhead
+      terminationGracePeriodSeconds: 60
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app: {{ nats_name }}
+      containers:
+        - name: nats
+          image: {{ nats_image }}:{{ nats_version }}
+          imagePullPolicy: {{ nats_image_pull_policy }}
+          args:
+            - --config
+            - /etc/nats-config/nats.conf
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            # referenced as $SERVER_NAME in nats.conf
+            - name: SERVER_NAME
+              value: $(POD_NAME)
+{% if nats_auth_enabled | bool %}
+          envFrom:
+            - secretRef:
+                name: {{ nats_name }}-auth
+{% endif %}
+          ports:
+            - name: client
+              containerPort: {{ nats_client_port }}
+            - name: cluster
+              containerPort: {{ nats_cluster_port }}
+            - name: monitor
+              containerPort: {{ nats_monitor_port }}
+          lifecycle:
+            preStop:
+              exec:
+                # lame duck mode: stop accepting clients and move existing ones away before exiting
+                command: ["nats-server", "-sl=ldm=/var/run/nats/nats.pid"]
+          # probe endpoints as used by the official NATS Helm chart
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: monitor
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 90
+          readinessProbe:
+            httpGet:
+              path: /healthz?js-server-only=true
+              port: monitor
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz?js-enabled-only=true
+              port: monitor
+            initialDelaySeconds: 10
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources: {{ nats_resources | to_json }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/nats-config
+            - name: pid
+              mountPath: /var/run/nats
+{% if nats_jetstream_enabled | bool %}
+            - name: data
+              mountPath: /data
+{% endif %}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ nats_name }}-config
+        - name: pid
+          emptyDir: {}
+{% if nats_jetstream_enabled | bool %}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+{% if nats_storage_class %}
+        storageClassName: {{ nats_storage_class }}
+{% endif %}
+        resources:
+          requests:
+            storage: {{ nats_jetstream_volume_size }}
+{% endif %}

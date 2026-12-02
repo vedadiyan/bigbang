@@ -1,0 +1,39 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# single: one PD server and one TiKV store on one host (one copy of the data).
+# cluster: PD servers on the first tikv_pd_count hosts, a TiKV store on
+# every host, tikv_max_replicas copies of each Region.
+tikv_mode: single
+tikv_group: tikv
+
+tikv_pd_image: docker.io/pingcap/pd
+tikv_image: docker.io/pingcap/tikv
+tikv_version: v8.5.8               # PD and TiKV must run the same version
+
+tikv_pd_count: 3                   # cluster mode: odd, at most the host count
+tikv_max_replicas: 3               # cluster mode: copies of each Region, at most the host count
+
+tikv_pd_client_port: 2379
+tikv_pd_peer_port: 2380
+tikv_port: 20160
+tikv_status_port: 20180
+
+# Shared block cache, e.g. "8GiB"; empty uses TiKV's default (45% of memory).
+tikv_block_cache_capacity: ""
+# Disk space kept free, e.g. "5GB"; empty uses TiKV's default.
+tikv_reserve_space: ""
+
+tikv_pd_extra_args: []
+tikv_extra_args: []

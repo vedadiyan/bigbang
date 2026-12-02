@@ -1,0 +1,62 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# kube-prometheus-stack: Prometheus Operator, Prometheus, Alertmanager,
+# Grafana, node-exporter and kube-state-metrics, installed by RKE2's
+# built-in helm-controller (no helm binary needed).
+prometheus_chart_version: 94.4.0
+prometheus_chart_repo: https://prometheus-community.github.io/helm-charts
+prometheus_release: kube-prometheus-stack
+prometheus_namespace: monitoring
+prometheus_kubeconfig: /etc/rancher/rke2/rke2.yaml
+
+# StorageClass for Prometheus, Alertmanager and Grafana volumes.
+# "" = cluster default: Longhorn when rke2/components/longhorn is installed
+# (RKE2 itself ships none).
+prometheus_storage_class: ""
+
+# Prometheus server
+prometheus_replicas: 1
+prometheus_retention: 15d
+prometheus_retention_size: ""        # e.g. 45GiB; keep below the volume size
+prometheus_volume_size: 50Gi
+
+# Alertmanager
+prometheus_alertmanager_enabled: true
+prometheus_alertmanager_volume_size: 2Gi
+
+# Grafana (admin password required when enabled; keep it in ansible-vault)
+prometheus_grafana_enabled: true
+prometheus_grafana_admin_user: admin
+prometheus_grafana_admin_password: ""
+prometheus_grafana_volume_size: 5Gi
+
+# Hostnames served through RKE2's Traefik. "" = no Ingress.
+# Prometheus and Alertmanager have no login of their own; expose them only
+# on trusted networks or behind an authenticating proxy.
+prometheus_ingress_class: traefik
+prometheus_grafana_hostname: ""
+prometheus_prometheus_hostname: ""
+prometheus_alertmanager_hostname: ""
+
+# Scrape RKE2's etcd, controller-manager, scheduler and kube-proxy. They
+# only listen on localhost by default, so enable this together with
+# rke2_expose_control_plane_metrics: true (rke2/common). Left off, these
+# targets are not scraped instead of showing up as down.
+prometheus_scrape_rke2_control_plane: false
+
+# Extra chart values, deep-merged over the generated ones.
+prometheus_values_extra: {}
+
+prometheus_wait_timeout: 900

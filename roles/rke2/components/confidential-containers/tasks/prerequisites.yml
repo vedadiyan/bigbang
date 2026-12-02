@@ -1,0 +1,78 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Runs on each host in the coco_node_group inventory group, before the chart:
+#
+#   - ansible.builtin.include_role:
+#       name: rke2/components/confidential-containers
+#       tasks_from: prerequisites
+#
+# Requirements from https://github.com/confidential-containers/confidential-containers/blob/main/quickstart.md
+
+# Kata runs every pod in a VM, so the node needs KVM (on a VM: nested virtualization).
+- name: Check for KVM
+  ansible.builtin.stat:
+    path: /dev/kvm
+  register: coco_kvm
+
+- name: Fail without KVM
+  ansible.builtin.assert:
+    that: coco_kvm.stat.exists
+    fail_msg: >-
+      /dev/kvm is missing on {{ inventory_hostname }}. Enable virtualization in
+      the firmware (or nested virtualization when the node is itself a VM).
+    quiet: true
+
+- name: Check the SELinux mode
+  ansible.builtin.command:
+    cmd: getenforce
+  register: coco_selinux
+  changed_when: false
+  failed_when: false
+
+- name: Fail on SELinux enforcing nodes unless permissive mode is allowed
+  ansible.builtin.assert:
+    that: >-
+      coco_selinux.rc != 0
+      or coco_selinux.stdout | trim | lower != 'enforcing'
+      or coco_selinux_permissive | bool
+    fail_msg: >-
+      SELinux is enforcing on {{ inventory_hostname }}. Confidential Containers
+      requires SELinux disabled or not enforcing. Set coco_selinux_permissive: true
+      to switch this node to permissive (this lowers the host's protection), or
+      remove the node from {{ coco_node_group }}.
+    quiet: true
+
+- name: Switch SELinux to permissive
+  ansible.posix.selinux:
+    policy: targeted
+    state: permissive
+  when:
+    - coco_selinux_permissive | bool
+    - coco_selinux.rc == 0
+    - coco_selinux.stdout | trim | lower == 'enforcing'
+
+# The Kata installer DaemonSet selects nodes by this label. The Kubernetes
+# node name is the host's full hostname (RKE2's default).
+- name: Label the node for Confidential Containers
+  kubernetes.core.k8s:
+    kubeconfig: "{{ coco_kubeconfig }}"
+    state: patched
+    api_version: v1
+    kind: Node
+    name: "{{ ansible_facts['nodename'] | lower }}"
+    definition:
+      metadata:
+        labels: "{{ {coco_node_label.split('=')[0]: coco_node_label.split('=', 1)[1]} }}"
+  delegate_to: "{{ groups['rke2_servers'][0] }}"

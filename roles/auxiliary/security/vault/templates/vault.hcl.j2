@@ -1,0 +1,46 @@
+{#
+  Copyright 2026 Pouya Vedadiyan. All rights reserved.
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+#}
+# Managed by Ansible (auxiliary/security/vault). Local edits are overwritten.
+ui            = {{ vault_ui | bool | to_json }}
+disable_mlock = true   # required with integrated storage
+log_level     = {{ vault_log_level | to_json }}
+api_addr      = "{{ _vault_scheme }}://{{ _vault_host }}:{{ vault_api_port }}"
+cluster_addr  = "https://{{ _vault_host }}:{{ vault_cluster_port }}"
+
+storage "raft" {
+  path    = "/vault/data"
+  node_id = {{ _vault_node_id | to_json }}
+{% for member in _vault_members if member != inventory_hostname %}
+
+  retry_join {
+    leader_api_addr = "{{ _vault_scheme }}://{{ hostvars[member]._vault_host }}:{{ vault_api_port }}"
+{%   if vault_tls_ca | length > 0 %}
+    leader_ca_cert_file = "/vault/config/tls/ca.pem"
+{%   endif %}
+  }
+{% endfor %}
+}
+
+listener "tcp" {
+  address         = "0.0.0.0:{{ vault_api_port }}"
+  cluster_address = "0.0.0.0:{{ vault_cluster_port }}"
+{% if _vault_tls | bool %}
+  tls_cert_file   = "/vault/config/tls/cert.pem"
+  tls_key_file    = "/vault/config/tls/key.pem"
+{% else %}
+  tls_disable     = true
+{% endif %}
+}

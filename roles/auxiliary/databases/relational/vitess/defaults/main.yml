@@ -1,0 +1,70 @@
+# Copyright 2026 Pouya Vedadiyan. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# single: one host runs vtctld, VTOrc, VTGate and one tablet (MySQL +
+#         vttablet) per shard; no replicas.
+# cluster: every host runs VTGate and one tablet per shard, so each shard has
+#          a primary and (hosts - 1) replicas; VTOrc elects and repairs the
+#          primaries. vtctld runs on the first host.
+vitess_mode: single
+vitess_group: vitess
+
+vitess_image: docker.io/vitess/lite     # includes MySQL 8.4
+vitess_version: v24.0.5
+
+vitess_cell: zone1
+
+# Topology service: the etcd role's hosts. Override with explicit
+# host:port entries to use another etcd cluster.
+vitess_topo_group: etcd
+vitess_topo_servers: []
+vitess_topo_global_root: /vitess/global
+
+# Keyspaces (databases) and their shards. "0" is one unsharded shard;
+# a sharded keyspace lists key ranges, e.g. ["-80", "80-"].
+vitess_keyspaces:
+  - name: main
+    shards: ["0"]
+
+# Empty: "none" in single mode, "semi_sync" in cluster mode (a commit waits
+# for one replica, so a primary failure loses no acknowledged write).
+vitess_durability_policy: ""
+
+# Application users for VTGate's MySQL port: [{user: app, password: ...}].
+vitess_mysql_users: []
+# Password of the MySQL replication user vt_repl (replaces Vitess's empty default).
+vitess_repl_password: ""
+
+vitess_vtgate_mysql_port: 15306
+vitess_vtgate_port: 15001
+vitess_vtgate_grpc_port: 15991
+vitess_vtctld_port: 15000
+vitess_vtctld_grpc_port: 15999
+vitess_vtorc_port: 16000
+# Tablet n on a host (n = 0, 1, … across keyspaces and shards) uses these + n.
+vitess_tablet_port_base: 15100
+vitess_tablet_grpc_port_base: 16100
+vitess_tablet_mysql_port_base: 17100
+
+# Backups: "file" keeps them on each host (no restore across hosts), "s3"
+# shares them so new replicas start from a backup.
+vitess_backup_storage: file
+vitess_backup_s3_bucket: ""
+vitess_backup_s3_endpoint: ""
+vitess_backup_s3_region: us-east-1
+vitess_backup_s3_access_key: ""
+vitess_backup_s3_secret_key: ""
+
+vitess_vttablet_extra_args: []
+vitess_vtgate_extra_args: []
